@@ -7,6 +7,6 @@ Django==6.*
 django-ipware>=4.1.1
 mutagen>=1.48.1
 python-dateutil>=3.0.0
-raveberry-mopidyapi>=1.0.2
+mopidyapi>=1.0.2
 redis>=8.1.0
 requests>=2.34.2
