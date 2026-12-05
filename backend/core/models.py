@@ -1,4 +1,5 @@
 """Contains all database models."""
+
 from typing import TYPE_CHECKING
 
 from django.db import connection, models
@@ -53,11 +54,9 @@ class ArchivedSong(models.Model):
         return self.title + " (" + self.url + "): " + str(self.counter)
 
     def displayname(self) -> str:
-        """Formats the song using the utility method."""
         return song_utils.displayname(self.artist, self.title)
 
     def get_metadata(self) -> "Metadata":
-        """Return the combined Metadata object of this song."""
         return {
             "artist": self.artist,
             "title": self.title,
@@ -171,7 +170,6 @@ class QueuedSong(models.Model):
         return f"{self.index}: {self.title} ({self.internal_url})"
 
     def displayname(self) -> str:
-        """Formats the song using the utility method."""
         return song_utils.displayname(self.artist, self.title)
 
     class Meta:
@@ -197,7 +195,6 @@ class CurrentSong(models.Model):
         return self.title + " (" + self.internal_url + ")"
 
     def displayname(self) -> str:
-        """Formats the song using the utility method."""
         return song_utils.displayname(self.artist, self.title)
 
 
@@ -214,7 +211,6 @@ class RequestLog(models.Model):
     session_key = models.CharField(max_length=50)
 
     def item_displayname(self) -> str:
-        """Returns the displayname of the song or the title of the playlist"""
         if self.song is not None:
             return self.song.displayname()
         if self.playlist is not None:
@@ -240,7 +236,6 @@ class PlayLog(models.Model):
     votes = models.IntegerField(null=True)
 
     def song_displayname(self) -> str:
-        """Returns the displayname of the song (if present)"""
         if not self.song:
             return "Unknown"
         return self.song.displayname()

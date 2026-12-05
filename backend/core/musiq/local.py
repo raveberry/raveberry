@@ -5,8 +5,6 @@ from __future__ import annotations
 import os
 import random
 import urllib.parse
-from typing import Optional
-
 from django.http.response import HttpResponse
 
 from core.models import ArchivedPlaylist, PlaylistEntry
@@ -28,10 +26,9 @@ class LocalSongProvider(SongProvider):
 
     @staticmethod
     def get_id_from_external_url(url: str) -> str:
-        """Returns the id of a local song for a given url."""
         return url[len("local_library/") :]
 
-    def __init__(self, query: Optional[str], key: Optional[int]) -> None:
+    def __init__(self, query: str | None, key: int | None) -> None:
         self.type = "local"
         super().__init__(query, key)
 
@@ -58,10 +55,9 @@ class LocalSongProvider(SongProvider):
         return True
 
     def get_path(self) -> str:
-        """Return the path in the local filesystem to file of this song."""
         return song_utils.get_path(self.get_external_url())
 
-    def get_internal_url(self) -> str:
+    def _get_internal_url(self) -> str:
         return "file://" + urllib.parse.quote(self.get_path())
 
     def get_external_url(self) -> str:
@@ -104,7 +100,7 @@ class LocalPlaylistProvider(PlaylistProvider):
     def get_id_from_external_url(url: str) -> str:
         return url[len("local_library/") :]
 
-    def __init__(self, query: Optional[str], key: Optional[int]) -> None:
+    def __init__(self, query: str | None, key: int | None) -> None:
         self.type = "local"
         super().__init__(query, key)
 

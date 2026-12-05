@@ -11,16 +11,18 @@ from core.musiq.playback import PlaybackError
 from core.musiq import player
 from core.musiq.spotify import Spotify
 from core.musiq import song_utils
+from core.musiq.playback import Playback
 
 
 @contextmanager
-def spotify_api(reraise: bool = False) -> Iterator:
+def spotify_api(reraise: bool = False, reset_error: bool = True) -> Iterator:
     """A context that should be used around every spotify api playback call.
     Catches common exceptions and deals with them."""
     try:
         yield
         # after a successful api call, there is no error with spotify
-        player.set_playback_error(False)
+        if reset_error:
+            player.set_playback_error(False)
     except (
         SpotifyException,
         SpotifyOauthError,
@@ -35,12 +37,21 @@ def spotify_api(reraise: bool = False) -> Iterator:
 class SpotifyPlayer(player.Player):
     """Class containing methods to interface with Spotify."""
 
-    def start_song(self, song, catch_up: float):
+    def reconnect(self) -> bool:
+        with spotify_api(reset_error=False):
+            devices = Spotify.api.devices()
+            for device in devices.get("devices", []):
+                if device.get("is_active", False):
+                    return True
+        return False
+
+    def start_song(self, song, catch_up: float | None):
         if song_utils.determine_url_type(song.external_url) != "spotify":
             logging.warning("tried to play non-spotify song with spotify player")
             raise PlaybackError("Not a Spotify song")
         try:
             with spotify_api(reraise=True):
+                # volume doesn't work on most devices (=is ignored)
                 # if catch_up is not None and catch_up >= 0:
                 #    volume = Spotify.api.current_playback()["device"]["volume_percent"]
                 #    Spotify.api.volume(0)
@@ -52,17 +63,8 @@ class SpotifyPlayer(player.Player):
             SpotifyException,
             SpotifyOauthError,
             requests.exceptions.ConnectionError,
-        ):
-            raise PlaybackError("Spotify API error")
-
-    def play_alarm(self, interrupt: bool, alarm_path: str) -> None:
-        # since the sounds can not be played on Spotify, we only pause here to have
-        # some time so they can be played some other way
-        pause()
-
-    def play_backup_stream(self):
-        # Spotify can't play arbitrary internet streams
-        pass
+        ) as e:
+            raise PlaybackError("Spotify API error") from e
 
 
 def restart() -> None:
@@ -71,11 +73,11 @@ def restart() -> None:
 
 
 def seek_backward(seek_distance: float) -> None:
+    current_position = Playback.current_song_position()
+    if current_position == -1:
+        return
     with spotify_api():
-        # TODO: Spotify often returns None in progress_ms. then we cannot seek
-        current_position = Spotify.api.current_playback()["progress_ms"]
-        if current_position:
-            Spotify.api.seek_track(current_position - seek_distance * 1000)
+        Spotify.api.seek_track(current_position - seek_distance * 1000)
 
 
 def play() -> None:
@@ -89,10 +91,11 @@ def pause() -> None:
 
 
 def seek_forward(seek_distance: float) -> None:
+    current_position = Playback.current_song_position()
+    if current_position == -1:
+        return
     with spotify_api():
-        current_position = Spotify.api.current_playback()["progress_ms"]
-        if current_position:
-            Spotify.api.seek_track(current_position + seek_distance * 1000)
+        Spotify.api.seek_track(current_position - seek_distance * 1000)
 
 
 def skip() -> None:
@@ -101,7 +104,10 @@ def skip() -> None:
 
 
 def set_volume(volume) -> None:
-    with spotify_api():
-        logging.error("trying to set volume")
-        Spotify.api.volume(round(volume * 100))
-        logging.error("finished to set volume")
+    try:
+        with spotify_api(reraise=True):
+            Spotify.api.volume(round(volume * 100))
+    except SpotifyException as e:
+        # Volume can't be set on all devices. Don't classify this as a playback error
+        player.set_playback_error(False)
+        raise PlaybackError("Can't set volume on this device") from e

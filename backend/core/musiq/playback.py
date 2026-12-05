@@ -2,40 +2,33 @@
 
 from __future__ import annotations
 
-import datetime
 import logging
-import os
 import random
 import time
-from typing import Optional, Tuple
 
-from django.conf import settings as conf
 from django.db import connection, transaction
 from django.utils import timezone
 
-from core import models, redis, user_manager
-from core.lights import controller as lights_controller
+from core import models, redis
 from core.musiq import musiq
+from core.musiq import player
 from core.settings import storage
 from core.tasks import app
-from core.musiq import song_utils
 from core.models import CurrentSong
 
 queue_changed = redis.Event("queue_changed")
-buzzer_stopped = redis.Event("buzzer_stopped")
+reconnect_now = redis.Event("reconnect_now")
 
 queue = models.QueuedSong.objects
 
 
 class PlaybackError(Exception):
-    pass
+    """Raised whenever there is an issue during song playback."""
 
 
 def start() -> None:
-    """Initializes this module by starting the playback and buzzer loop."""
     paused = storage.get("paused")
     redis.put("paused", paused)
-    _handle_buzzer.delay()
     _loop.delay()
 
 
@@ -66,60 +59,25 @@ class Playback:
             "spotify-"
         ):
             redis.put("active_player", "spotify")
-        elif not redis.get("mopidy_available"):
-            redis.put("active_player", "fake")
-        else:
+        elif redis.get("mopidy_available") and storage.get("output") == "mopidy":
             redis.put("active_player", "mopidy")
+        else:
+            redis.put("active_player", "fake")
 
     def player(self):
         return self.players[redis.get("active_player")]
 
-    def play_alarm(self, interrupt=False, from_buzzer=True) -> None:
-        """Play the alarm sound. If specified, interrupts the currently playing song."""
-        redis.put("alarm_playing", True)
-        lights_controller.alarm_started()
-
-        success_probability = storage.get("buzzer_success_probability")
-        if success_probability >= 0 and from_buzzer:
-            if random.random() <= success_probability:
-                folder = "resources/sounds/yes"
-            else:
-                folder = "resources/sounds/no"
-            choice = random.choice(os.listdir(os.path.join(conf.BASE_DIR, folder)))
-            path = os.path.join(conf.BASE_DIR, folder, choice)
-        else:
-            path = os.path.join(conf.BASE_DIR, "resources/sounds/alarm.m4a")
-        duration = song_utils.get_metadata(path)["duration"]
-
-        redis.put("alarm_duration", duration)
-
-        self.player().play_alarm(interrupt, path)
-
-        musiq.update_state()
-
-        # TODO: is it a very bad idea to simply sleep here for the duration of the alarm?
-        # self._wait_until_song_end()
-        time.sleep(duration)
-
-        lights_controller.alarm_stopped()
-        redis.put("alarm_playing", False)
-
-        if not interrupt:
-            # if no song immediately continues playing, a manual state update is needed
-            musiq.update_state()
-
-    def _get_next_song(self) -> Tuple[Optional[models.CurrentSong], bool]:
+    def _get_next_song(self) -> tuple[models.CurrentSong | None, bool]:
         """Returns the next song that should be played, or None if no song should be played.
         Additionally returns whether the song was recovered from the database (True)
         or dequeued from the queue (False)."""
-        # TODO: is this playback_started clear necessary?
-        # self.playback_started.clear()
 
         if models.CurrentSong.objects.exists():
             # recover interrupted song from database
             return models.CurrentSong.objects.get(), True
 
         if queue.count() == 0:
+            player.pause()
             queue_changed.wait()
             queue_changed.clear()
 
@@ -128,7 +86,7 @@ class Playback:
             return None, False
 
         # select the next song depending on settings
-        song: Optional[models.QueuedSong]
+        song: models.QueuedSong | None
         if storage.get("interactivity") in [
             storage.Interactivity.upvotes_only,
             storage.Interactivity.full_voting,
@@ -152,14 +110,6 @@ class Playback:
             logging.warning("dequeued on empty list")
             return None, False
 
-        if song.internal_url == "alarm":
-            self.play_alarm()
-            return None, False
-
-        # stop backup stream.
-        # when the dequeued song starts playing, the backup stream playback is stopped
-        redis.put("backup_playing", False)
-
         assert song.internal_url
         current_song = models.CurrentSong.objects.create(
             queue_key=song_id,
@@ -179,7 +129,7 @@ class Playback:
             archived_song = models.ArchivedSong.objects.get(
                 url=current_song.external_url
             )
-            votes: Optional[int]
+            votes: int | None
             if storage.get("interactivity") in [
                 storage.Interactivity.upvotes_only,
                 storage.Interactivity.full_voting,
@@ -202,24 +152,24 @@ class Playback:
         return current_song, False
 
     @staticmethod
-    def _catch_up(current_song: models.CurrentSong, recovered: bool) -> Optional[int]:
-        catch_up = None
+    def current_song_position() -> int:
+        try:
+            current_song = CurrentSong.objects.get()
+        except CurrentSong.DoesNotExist:
+            return -1
 
-        if recovered:
-            # continue with the current song (approximately) where we last left
-            if redis.get("paused"):
-                catch_up = round(
-                    (current_song.last_paused - current_song.created).total_seconds()
-                    * 1000
-                )
-            else:
-                catch_up = round(
-                    (timezone.now() - current_song.created).total_seconds() * 1000
-                )
-            if catch_up > current_song.duration * 1000:
-                catch_up = -1
+        if redis.get("paused"):
+            current_position = round(
+                (current_song.last_paused - current_song.created).total_seconds() * 1000
+            )
+        else:
+            current_position = round(
+                (timezone.now() - current_song.created).total_seconds() * 1000
+            )
+        if current_position > current_song.duration * 1000:
+            current_position = -1
 
-        return catch_up
+        return current_position
 
     def _wait_until_song_end(self) -> bool:
         """Wait until the song is over.
@@ -229,12 +179,13 @@ class Playback:
         # playback_ended.wait()
         error = False
         while True:
-            current_song = CurrentSong.objects.get()
             try:
-                if self.player().should_stop_waiting(error):
-                    break
-            except PlaybackError:
+                current_song = CurrentSong.objects.get()
+            except CurrentSong.DoesNotExist:
+                return True
+            if self.player().has_error():
                 error = True
+                break
             paused = redis.get("paused")
             if paused:
                 # stay in the loop, the song won't end while paused
@@ -252,28 +203,11 @@ class Playback:
             if redis.get("stop_playback_loop"):
                 # in order to stop the playback thread, return False, making the main loop restart.
                 # it will check this variable again and terminate itself.
-                return False
-            if redis.get("alarm_requested"):
-                redis.put("alarm_requested", False)
-                self.play_alarm(interrupt=True)
-                # the current song was interrupted and needs to be resumed at the correct position
-                # returning False will notify the main loop about this interruption,
-                # making it restart the song correctly
-                # we don't want the song to skip over the time when the alarm was playing
-                # thus, we offset the creation date of the current song by the length of the alarm
-                # Warning: if this duration does not fit the duration of the actual alarm,
-                # Raveberry's internal state gets desynced and weird errors happen
-                current_song.created += datetime.timedelta(
-                    seconds=redis.get("alarm_duration")
-                )
-                current_song.save()
-
-                return False
+                return True
         return not error
 
     def _song_finished(self, current_song: models.CurrentSong) -> None:
-        """Handles things that might need to happen after a song ended,
-        e.g.repeat, alarm and backup stream."""
+        """Handles things that might need to happen after a song ended, like repeat."""
         if storage.get("repeat"):
             queue.enqueue(
                 {
@@ -289,44 +223,45 @@ class Playback:
             )
             queue_changed.set()
 
-        if user_manager.partymode_enabled() and random.random() < storage.get(
-            "alarm_probability"
-        ):
-            self.play_alarm(from_buzzer=False)
-
-        if not queue.exists() and storage.get("backup_stream"):
-            redis.put("backup_playing", True)
-            self.player().play_backup_stream()
-
         musiq.update_state()
 
     def loop(self) -> None:
         """The main loop of the player.
         Takes a song from the queue and plays it until it is finished."""
 
+        reconnect_timeout = 1
         while True:
-            if redis.get("playback_error"):
-                # sleep for a short while so continuing errors don't lead to busy loops
-                time.sleep(0.5)
-                continue
-
             if redis.get("stop_playback_loop"):
                 break
+
+            if redis.get("playback_error"):
+                # sleep for an exponential time so continuing errors don't lead to busy loops
+                if not self.player().reconnect():
+                    reconnect_timeout = min(reconnect_timeout * 2, 10 * 60)
+                    reconnect_now.wait(timeout=reconnect_timeout)
+                    reconnect_now.clear()
+                    continue
+                logging.warning("successfully reconnected player")
+                player.set_playback_error(False)
+            reconnect_timeout = 1
 
             current_song, recovered = self._get_next_song()
             if current_song is None:
                 continue
 
-            catch_up = self._catch_up(current_song, recovered)
+            # continue with the current song (approximately) where we last left
+            catch_up = Playback.current_song_position() if recovered else None
 
             try:
                 self.player().start_song(current_song, catch_up)
             except PlaybackError:
                 # when a song can't be started, pause the playback
                 # and have the user restart playback manually after fixing the error
-                musiq.controller._pause()
+                musiq.controller.pause_playback()
                 musiq.update_state()
                 continue
+            if redis.get("paused"):
+                musiq.controller.pause_playback()
             redis.put("playing", True)
 
             musiq.update_state()
@@ -336,8 +271,8 @@ class Playback:
                 if not self._wait_until_song_end():
                     # there was an error while waiting for the song to end
                     # This happens when we could not connect to mopidy (ConnectionError)
-                    # or when an interrupting alarm was initiated.
-                    # we do not delete the current song but recover its state by restarting the loop
+                    # We do not delete the current song but recover its state by restarting the loop
+                    player.set_playback_error(True)
                     storage.put("paused", False)
                     redis.put("paused", False)
                     redis.put("playing", False)
@@ -360,48 +295,7 @@ def _loop() -> None:
     connection.close()
 
 
-@app.task
-def _handle_buzzer() -> None:
-    try:
-        import gpiozero
-    except ModuleNotFoundError:
-        return
-    buzzer = gpiozero.Button(16)
-
-    def on_press():
-        trigger_alarm()
-
-    buzzer.when_pressed = on_press
-
-    # wait until this task is told to exit
-    buzzer_stopped.wait()
-
-
-def trigger_alarm() -> bool:
-    """Initiate an alarm."""
-    # do not allow the alarm to be triggered too frequently
-    now = time.time()
-    if (now - redis.get("last_buzzer")) < storage.get("buzzer_cooldown"):
-        logging.warning("alarm triggered too quickly")
-        return False
-    # do not allow an alarm to be triggered while one is already playing
-    # or when an alarm is currently in the process of being played
-    if redis.get("alarm_playing") or redis.get("alarm_requested"):
-        logging.warning("last alarm not yet finished")
-        return False
-    redis.put("last_buzzer", now)
-    if redis.get("playing"):
-        # if a song is currently playing, inform the loop waiting for the song to end
-        # about this alarm. It will interrupt the current song and play the alarm
-        redis.put("alarm_requested", True)
-    else:
-        # insert a special queue song to wake up the main loop and make it play the alarm
-        queue.enqueue(musiq.get_alarm_metadata(), True)
-        queue_changed.set()
-    return True
-
-
-def handle_autoplay(url: Optional[str] = None) -> None:
+def handle_autoplay(url: str | None = None) -> None:
     """Checks whether to add a song by autoplay and does so if necessary.
     :param url: if given, this url is used to find the next autoplayed song.
     Otherwise, the current song is used."""
@@ -433,6 +327,6 @@ def handle_autoplay(url: Optional[str] = None) -> None:
 
 
 def stop() -> None:
-    """Stops the playback main loop, only used for tests."""
+    """Stops the playback main loop. Only used for tests."""
     redis.put("stop_playback_loop", True)
     queue_changed.set()

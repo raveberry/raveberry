@@ -1,4 +1,5 @@
 """This module contains the celery app."""
+
 import os
 from threading import Thread
 from typing import Any, Callable
@@ -17,7 +18,7 @@ if strtobool(os.environ.get("DJANGO_NO_CELERY", "0")):
 
         def task(self, function: Callable) -> Callable:
             """This decorator mocks celery's delay function.
-            This delay() creates a thread and starts it."""
+            Create a thread instead of processing in a worker process."""
 
             def delay(*args: Any, **kwargs: Any) -> None:
                 thread = Thread(target=function, args=args, kwargs=kwargs, daemon=True)
@@ -29,7 +30,7 @@ if strtobool(os.environ.get("DJANGO_NO_CELERY", "0")):
             return function
 
     def start() -> None:
-        """MockCelery does not need to be initialized."""
+        pass
 
     app = MockCelery()
 else:
@@ -47,7 +48,6 @@ else:
         """Raised when celery should be reachable but is not."""
 
     def start() -> None:
-        """Initializes celery."""
         # check if celery is up and wait for a maximum of 5 seconds
         for _ in range(10):
             if app.control.ping(timeout=0.5):

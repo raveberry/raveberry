@@ -1,6 +1,8 @@
 import * as buttons from '@src/musiq/buttons';
 import * as update from '@src/musiq/update';
+import * as api from '@src/util';
 import * as util from './util';
+import '@testing-library/jest-dom';
 
 beforeAll(() => {
   util.renderTemplate('musiq.html', {'is_admin': true});
@@ -12,19 +14,20 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  jest.restoreAllMocks();
   localStorage.clear();
 });
 
-test('remove all', () => {
+test('remove all requires playlist mode', async () => {
   buttons.onReady();
+  const post = jest.spyOn(api, 'post').mockResolvedValue('removed');
+  const warning = document.querySelector('#warning-toast');
 
-  $('#remove-all').click();
-  expect($('#warning-toast')[0]).toBeVisible();
+  document.querySelector<HTMLElement>('#remove-all')!.click();
+  expect(warning).toHaveClass('showing');
+  expect(post).not.toHaveBeenCalled();
 
-  const post = jest.fn().mockReturnValue($.Deferred());
-  $.post = post;
-  $('#playlist-mode').click();
-  $('#remove-all').click();
-  expect(post).toHaveBeenCalledWith(urls['remove-all']);
+  document.querySelector<HTMLElement>('#playlist-mode')!.click();
+  document.querySelector<HTMLElement>('#remove-all')!.click();
+  expect(post).toHaveBeenCalledWith(urls['musiq']['remove-all']);
 });
-

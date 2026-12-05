@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime
+import json
 import subprocess
 from functools import wraps
 from typing import Callable
@@ -12,9 +13,8 @@ from django.core.handlers.wsgi import WSGIRequest
 from django.db import transaction
 from django.db.models import F
 from django.http import HttpResponseForbidden
-from django.http.response import HttpResponse, HttpResponseBadRequest
+from django.http.response import HttpResponse, HttpResponseBadRequest, JsonResponse
 from django.utils import timezone
-from django.views.decorators.csrf import csrf_exempt
 
 from core import models, redis, user_manager
 from core.musiq import musiq, playback, player
@@ -46,14 +46,12 @@ def control(func: Callable) -> Callable:
 
 
 def start() -> None:
-    """Initializes this module by restoring the volume."""
     volume = storage.get("volume")
     _set_volume(volume)
 
 
 @control
 def restart(_request: WSGIRequest) -> None:
-    """Restarts the current song from the beginning."""
     player.restart()
     try:
         current_song = models.CurrentSong.objects.get()
@@ -65,7 +63,6 @@ def restart(_request: WSGIRequest) -> None:
 
 @control
 def seek_backward(_request: WSGIRequest) -> None:
-    """Jumps back in the current song."""
     player.seek_backward(SEEK_DISTANCE)
     try:
         current_song = models.CurrentSong.objects.get()
@@ -79,8 +76,6 @@ def seek_backward(_request: WSGIRequest) -> None:
 
 @control
 def play(_request: WSGIRequest) -> None:
-    """Resumes the current song if it is paused.
-    No-op if already playing."""
     player.play()
     try:
         # move the creation timestamp into the future for the duration of the pause
@@ -97,8 +92,10 @@ def play(_request: WSGIRequest) -> None:
     redis.put("paused", False)
 
 
-def _pause() -> None:
+def pause_playback() -> None:
     player.pause()
+    if redis.get("paused"):
+        return
     try:
         current_song = models.CurrentSong.objects.get()
         current_song.last_paused = timezone.now()
@@ -111,14 +108,11 @@ def _pause() -> None:
 
 @control
 def pause(_request: WSGIRequest) -> None:
-    """Pauses the current song if it is playing.
-    No-op if already paused."""
-    _pause()
+    pause_playback()
 
 
 @control
 def seek_forward(_request: WSGIRequest) -> None:
-    """Jumps forward in the current song."""
     player.seek_forward(SEEK_DISTANCE)
     try:
         current_song = models.CurrentSong.objects.get()
@@ -129,21 +123,15 @@ def seek_forward(_request: WSGIRequest) -> None:
 
 
 def _skip() -> None:
-    player.skip()
-    redis.put("backup_playing", False)
     try:
         current_song = models.CurrentSong.objects.get()
-        current_song.created = timezone.now() - datetime.timedelta(
-            seconds=current_song.duration
-        )
-        current_song.save()
+        current_song.delete()
     except models.CurrentSong.DoesNotExist:
         pass
 
 
 @control
 def skip(_request: WSGIRequest) -> None:
-    """Skips the current song and continues with the next one."""
     _skip()
 
 
@@ -174,7 +162,7 @@ def set_autoplay(request: WSGIRequest) -> None:
     playback.handle_autoplay()
 
 
-def _set_volume(volume) -> None:
+def _set_volume(volume) -> bool:
     try:
         # Try to set the volume via the pulse server.
         # This is faster and does not impact visualization
@@ -185,24 +173,25 @@ def _set_volume(volume) -> None:
         )
     except (FileNotFoundError, subprocess.CalledProcessError):
         # pulse is not installed or there is no server running.
-        # TODO: why does this hang with spotipy?
-        # it can't change the volume on the phone, but it should simply raise an error which gets catched and then move on
-        player.set_volume(volume)
+        try:
+            player.set_volume(volume)
+        except playback.PlaybackError:
+            return False
+    return True
 
 
 @control
 def set_volume(request: WSGIRequest) -> HttpResponse:
-    """Sets the playback volume.
-    value has to be a float between 0 and 1."""
+    """Sets the playback volume to a float value between 0 and 1."""
     volume, response = extract_value(request.POST)
-    _set_volume(float(volume))
+    if not volume or not _set_volume(float(volume)):
+        return HttpResponseBadRequest("Could not set volume")
     storage.put("volume", float(volume))
     return response
 
 
 @control
 def shuffle_all(request: WSGIRequest) -> HttpResponse:
-    """Shuffles the queue. Only admin is permitted to do this."""
     if not user_manager.is_admin(request.user):
         return HttpResponseForbidden()
     playback.queue.shuffle()
@@ -211,7 +200,6 @@ def shuffle_all(request: WSGIRequest) -> HttpResponse:
 
 @control
 def remove_all(request: WSGIRequest) -> HttpResponse:
-    """Empties the queue. Only admin is permitted to do this."""
     if not user_manager.is_admin(request.user):
         return HttpResponseForbidden()
     with transaction.atomic():
@@ -275,7 +263,6 @@ def reorder(request: WSGIRequest) -> HttpResponse:
     return HttpResponse()
 
 
-@csrf_exempt
 @user_manager.tracked
 def vote(request: WSGIRequest) -> HttpResponse:
     """Modify the vote-count of the given song by the given amount.
@@ -289,23 +276,17 @@ def vote(request: WSGIRequest) -> HttpResponse:
     if amount < -2 or amount > 2 or amount == 0:
         return HttpResponseBadRequest()
 
-    if storage.get("ip_checking") and not user_manager.try_vote(
-        user_manager.get_client_ip(request), key, amount
-    ):
-        return HttpResponseBadRequest("nice try")
-
-    if storage.get("color_indication") != storage.Privileges.nobody:
-        user_manager.register_vote(request, key, amount)
+    try:
+        if not user_manager.try_vote(request, key, amount):
+            return HttpResponseBadRequest("nice try")
+    except user_manager.UserUnidentifiable:
+        return HttpResponseBadRequest("could not check vote")
 
     models.CurrentSong.objects.filter(queue_key=key).update(votes=F("votes") + amount)
     try:
         current_song = models.CurrentSong.objects.get()
-        if (
-            current_song.queue_key == key
-            and current_song.votes
-            <= -storage.get(  # pylint: disable=invalid-unary-operand-type
-                "downvotes_to_kick"
-            )
+        if current_song.queue_key == key and current_song.votes <= -storage.get(
+            "downvotes_to_kick"
         ):
             _skip()
     except models.CurrentSong.DoesNotExist:
@@ -314,7 +295,7 @@ def vote(request: WSGIRequest) -> HttpResponse:
     removed = playback.queue.vote(
         key,
         amount,
-        -storage.get("downvotes_to_kick"),  # pylint: disable=invalid-unary-operand-type
+        -storage.get("downvotes_to_kick"),
     )
     # if we removed a song by voting, and it was added by autoplay,
     # we want it to be the new basis for autoplay
@@ -325,3 +306,41 @@ def vote(request: WSGIRequest) -> HttpResponse:
             playback.handle_autoplay()
     musiq.update_state()
     return HttpResponse()
+
+
+@user_manager.tracked
+def sync_votes(request: WSGIRequest) -> HttpResponse:
+    """If fingerprinting was recently enabled, store all previously cast votes from this client.
+    Otherwise, ignore votes sent from the client.
+    In any case answer with the votes as they are stored in the server for this user
+    so the client can sync the frontend accordingly."""
+
+    if storage.get(
+        "fraud_prevention"
+    ) == storage.FraudPrevention.fingerprint and redis.connection.get(
+        "allow_client_to_server_vote_sync"
+    ):
+        # in the window where it is allowed votes from the client are accepted unconditionally
+        # this means that diverging states under the same fingerprint
+        # will overwrite the server state alternatingly
+        # In order to prevent abuse,
+        # only the first client->server sync is accepted for any given fingerprint
+        # in addition to the time window
+
+        votes = request.POST.get("votes")
+        fingerprint = request.POST.get("fingerprint")
+        if votes is None or fingerprint is None:
+            return HttpResponseBadRequest()
+        if user_manager.store_votes(json.loads(votes), fingerprint):
+            # only overwrite the color if storing the votes was successful
+            # so that reloads for the same fingerprint don't change the color
+            color = request.POST.get("color")
+            if color is not None:
+                user_manager.set_user_color(request, color)
+
+    response = {
+        "votes": user_manager.get_user_votes(request),
+        "color": user_manager.color_of(request),
+    }
+
+    return JsonResponse(response)

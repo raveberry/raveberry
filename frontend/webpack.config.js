@@ -1,18 +1,18 @@
-const glob = require('glob');
-const TerserPlugin = require('terser-webpack-plugin');
-const webpack = require('webpack');
+const glob = require("glob");
+const TerserPlugin = require("terser-webpack-plugin");
+//const { BundleAnalyzerPlugin } = require("webpack-bundle-analyzer");
 
 module.exports = {
-  entry: glob.sync('./js/**/*.js'),
+  entry: glob.sync("./js/**/*.js"),
   devtool: false,
   plugins: [
-    new webpack.ProvidePlugin({
-      $: 'jquery',
-      jQuery: 'jquery',
-    }),
+    //new BundleAnalyzerPlugin(),
   ],
+  resolve: {
+    preferRelative: true,
+  },
   output: {
-    filename: './bundle.js',
+    filename: "./bundle.js",
   },
   optimization: {
     minimize: true,
@@ -26,14 +26,5 @@ module.exports = {
         },
       }),
     ],
-  },
-  performance: {
-    maxEntrypointSize: 512000,
-    maxAssetSize: 512000,
-  },
-  externals: {
-    // Popper is only used for dropdowns and tooltips, neither of which is used
-    // https://getbootstrap.com/docs/5.0/getting-started/introduction/
-    'popper.js': 'Popper',
   },
 };

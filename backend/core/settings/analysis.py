@@ -1,9 +1,9 @@
 """This module analyses provides an analysis of gathered data."""
+
 from __future__ import annotations
 
 import math
 from datetime import datetime, timedelta
-from typing import Tuple
 
 from dateutil import tz
 from django.conf import settings as conf
@@ -18,7 +18,7 @@ from core.musiq import song_utils
 from core.settings.settings import control
 
 
-def _parse_datetimes(request: WSGIRequest) -> Tuple[datetime, datetime]:
+def _parse_datetimes(request: WSGIRequest) -> tuple[datetime, datetime]:
     if request.method == "GET":
         params = request.GET
     else:

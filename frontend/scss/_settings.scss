@@ -1,54 +1,33 @@
 .settings-collapser {
-	// allow (de)collapsing of disabled sections
-	pointer-events: auto;
-	transition: 0.3s;
-	transform: rotate(0deg);
+  // allow (de)collapsing of disabled sections
+  pointer-events: auto;
+  transition: 0.3s;
+  transform: rotate(0deg);
 }
-.settings-collapser.collapsed{
-	transform: rotate(-90deg);
+.settings-collapser.collapsed {
+  transform: rotate(-90deg);
 }
 #settings .list-item {
-	display: none;
+  display: none;
+}
+#settings .list-item.collapsing,
+#settings .list-item.collapse.show {
+  display: flex;
 }
 
 #most-active-device {
-	white-space: pre;
+  white-space: pre;
 }
 #request-activity {
-	white-space: pre;
+  white-space: pre;
 }
 #playlist {
-	white-space: pre;
-}
-#upgrade-config {
-	white-space: pre;
-	margin-top: 20px;
-	margin-bottom: 20px;
+  white-space: pre;
 }
 #changelog-modal .modal-content {
-	display: flex;
-	flex-direction: column;
+  display: flex;
+  flex-direction: column;
 }
 #changelog {
-	width: 100%;
-}
-#upgrade-modal .modal-content {
-	display: flex;
-	flex-direction: column;
-}
-
-.is-disabled {
-	pointer-events: none;
-	position: relative;
-	opacity: 0.5;
-
-	&:after {
-		position: absolute;
-		content: attr(disabled-note) "";
-		// 100% is too wide for disabled list items
-		width: 99%;
-		text-align: center;
-		top: 30%;
-		color: white;
-	}
+  width: 100%;
 }

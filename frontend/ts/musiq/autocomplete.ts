@@ -2,249 +2,280 @@ import {
   requestNewMusic,
   requestArchivedMusic,
   playlistEnabled,
-} from './buttons';
-import 'jquery-ui/ui/version';
-import 'jquery-ui/ui/widget';
-import 'jquery-ui/ui/position';
-import 'jquery-ui/ui/keycode';
-import 'jquery-ui/ui/unique-id';
-import 'jquery-ui/ui/widgets/menu';
-import 'jquery-ui/ui/widgets/autocomplete';
+} from "./buttons";
+import { getElement, whenReady } from "../util";
+
+// core.musiq.suggestions.SuggestionResult
+interface Suggestion {
+  key: number | string;
+  value: string;
+  type: string;
+  counter?: number;
+  durationFormatted?: string;
+  confusable?: boolean;
+}
 
 /** Add autocomplete handler. */
 export function onReady() {
-  $('.autocomplete').autocomplete({
-    source: function(request, response) {
-      let firstResponse = true;
-      let offlineSuggestions = [];
-      let onlineSuggestions = [];
-      const searchEntry = {
-        'value': request.term,
-        'type': 'search',
-      };
-      const suggestionCounts = {
-        'youtube': YOUTUBE_SUGGESTIONS,
-        'spotify': SPOTIFY_SUGGESTIONS,
-        'soundcloud': SOUNDCLOUD_SUGGESTIONS,
-        'jamendo': JAMENDO_SUGGESTIONS,
-      };
-      let totalSuggestionCount = 0;
-      const placeholders = [];
-      for (const platform in suggestionCounts) {
-        if (!suggestionCounts.hasOwnProperty(platform)) {
-          continue;
-        }
-        totalSuggestionCount += suggestionCounts[platform];
-        for (let i = 0; i < suggestionCounts[platform]; i++) {
-          placeholders.push({
-            'value': '...',
-            'type': platform + '-placeholder',
-          });
-        }
-      }
-      response([searchEntry].concat(placeholders));
+  const input = getElement<HTMLInputElement>(".autocomplete");
+  const card = getElement<HTMLElement>("#music-input-card");
+  const currentSongCard = getElement<HTMLElement>("#current-song-card");
+  if (input.dataset.autocompleteReady) {
+    return;
+  }
+  input.dataset.autocompleteReady = "true";
 
-      // autocomplete does not apply results from previous queries,
-      // so we do not need to check whether to call response
-      // depending on which request finishes first
-      $.get(urls['musiq']['offline-suggestions'], {
-        'term': request.term,
-        'playlist': playlistEnabled(),
-      }).done(function(suggestions) {
+  const menu = document.createElement("ul");
+  menu.className = "autocomplete-dropdown";
+  menu.hidden = true;
+  card.appendChild(menu);
+
+  let timer: number;
+  let requestId = 0;
+  const items = new WeakMap<HTMLLIElement, Suggestion>();
+
+  function closeMenu() {
+    menu.hidden = true;
+  }
+
+  function renderItem(item: Suggestion) {
+    const li = document.createElement("li");
+    li.className = "autocomplete-item";
+    items.set(li, item);
+
+    if (item.type == "search") {
+      const div = document.createElement("div");
+      const term = document.createElement("span");
+      term.textContent = item.value;
+      const additional = document.createElement("span");
+      additional.className = "additional-keywords";
+      additional.textContent = ADDITIONAL_KEYWORDS;
+      const forbidden = document.createElement("span");
+      forbidden.className = "forbidden-keywords";
+      forbidden.textContent = FORBIDDEN_KEYWORDS.split(/[\s,]+/).join(" ");
+      div.append(
+        icon("fas fa-search suggestion-type"),
+        term,
+        additional,
+        forbidden,
+      );
+      li.appendChild(div);
+      return li;
+    }
+
+    if (item.type == "error") {
+      const div = document.createElement("div");
+      const text = document.createElement("em");
+      text.textContent = "nothing found";
+      div.append(icon("fas fa-question suggestion-type"), text);
+      li.appendChild(div);
+      return li;
+    }
+
+    const suggestionIcon = icon("suggestion-type " + item.type);
+    if (item.type.startsWith("local")) {
+      suggestionIcon.classList.add("fas", "fa-hdd");
+    } else if (item.type.startsWith("youtube")) {
+      suggestionIcon.classList.add("fab", "fa-youtube");
+    } else if (item.type.startsWith("spotify")) {
+      suggestionIcon.classList.add("fab", "fa-spotify");
+    } else if (item.type.startsWith("jamendo")) {
+      suggestionIcon.classList.add("fas", "fa-jamendo");
+    } else if (item.type.startsWith("playlog")) {
+      suggestionIcon.classList.add("fas", "fa-wrench");
+    }
+
+    const div = document.createElement("div");
+    if (item.type.endsWith("placeholder")) {
+      const placeholder = document.createElement("span");
+      placeholder.className = "placeholder";
+      placeholder.style.width = 30 + Math.random() * 50 + "%";
+      placeholder.style.animationDelay = Math.random() * -10 - 60 + "s";
+      div.style.width = "100%";
+      div.append(suggestionIcon, placeholder);
+    } else {
+      div.textContent = item.value;
+      div.prepend(suggestionIcon);
+    }
+    li.appendChild(div);
+
+    let infoText = "";
+    if (item.confusable && item.durationFormatted !== undefined) {
+      infoText += "[" + item.durationFormatted + "] ";
+    }
+    if (item.counter !== undefined) {
+      infoText += "(" + item.counter + ")";
+    }
+    const info = document.createElement("div");
+    info.className = "autocomplete-info";
+    info.textContent = infoText;
+    if (item.type.endsWith("online")) {
+      info.classList.add("suggestion-inserter");
+      info.appendChild(icon("fas fa-reply insert-icon"));
+    }
+    li.appendChild(info);
+    return li;
+  }
+
+  function icon(className: string) {
+    const element = document.createElement("i");
+    element.className = className;
+    return element;
+  }
+
+  function show(suggestions: Suggestion[]) {
+    menu.replaceChildren(...suggestions.map(renderItem));
+    menu.hidden = false;
+    positionMenu();
+  }
+
+  function positionMenu() {
+    if (!input || !card || !currentSongCard) return;
+    const inputRect = input.getBoundingClientRect();
+    const cardRect = card.getBoundingClientRect();
+    menu.style.width = currentSongCard.getBoundingClientRect().width + "px";
+    menu.style.left = "0px";
+    menu.style.top = inputRect.bottom - cardRect.top - card.clientTop + "px";
+  }
+
+  function search(query: string) {
+    if (!query.trim()) {
+      ++requestId;
+      closeMenu();
+      return;
+    }
+
+    const id = ++requestId;
+    const searchEntry: Suggestion = {
+      key: -1,
+      value: query,
+      type: "search",
+    };
+    const placeholders: Suggestion[] = [];
+    let count = 0;
+    const counts = {
+      youtube: YOUTUBE_SUGGESTIONS,
+      spotify: SPOTIFY_SUGGESTIONS,
+      jamendo: JAMENDO_SUGGESTIONS,
+    } as const;
+    for (const [platform, platformCount] of Object.entries(counts)) {
+      count += platformCount;
+      for (let i = 0; i < platformCount; i++) {
+        placeholders.push({
+          key: -1,
+          value: "...",
+          type: platform + "-placeholder",
+        });
+      }
+    }
+
+    let firstResponse = true;
+    let offline: Suggestion[] = [];
+    let online: Suggestion[] = [];
+    show([searchEntry, ...placeholders]);
+
+    function fetchSuggestions(endpoint: string) {
+      const url = new URL(endpoint, window.location.href);
+      url.searchParams.set("term", query);
+      url.searchParams.set("playlist", String(playlistEnabled()));
+      return fetch(url.toString()).then((response) => {
+        if (!response.ok) {
+          throw new Error("Suggestion request failed: " + response.status);
+        }
+        return response.json();
+      });
+    }
+
+    fetchSuggestions(urls["musiq"]["offline-suggestions"])
+      .then((suggestions: Suggestion[]) => {
+        if (id != requestId) return;
         if (firstResponse) {
           firstResponse = false;
-          offlineSuggestions = suggestions;
-          suggestions = placeholders.concat(suggestions);
-          suggestions.unshift(searchEntry);
-          response(suggestions);
+          offline = suggestions;
+          show([searchEntry, ...placeholders, ...offline]);
         } else {
-          suggestions = onlineSuggestions.concat(suggestions);
-          // don't prepend the searchEntry,
-          // it was already added to the onlineSuggestions
-          response(suggestions);
+          show([...online, ...suggestions]);
         }
-      });
-      $.get(urls['musiq']['online-suggestions'], {
-        'term': request.term,
-        'playlist': playlistEnabled(),
-      }).done(function(suggestions) {
+      })
+      .catch((error) => console.error(error));
+
+    fetchSuggestions(urls["musiq"]["online-suggestions"])
+      .then((suggestions: Suggestion[]) => {
+        if (id != requestId) return;
         // Ensure that the suggestion contains as many entries
         // as there were placeholders.
         // This prevents content changes before user input.
-        while (suggestions.length < totalSuggestionCount) {
-          suggestions.push({
-            'value': '...',
-            'type': 'error',
-          });
+        while (suggestions.length < count) {
+          suggestions.push({ key: -1, value: "...", type: "error" });
         }
         if (firstResponse) {
           firstResponse = false;
-          suggestions.unshift(searchEntry);
-          onlineSuggestions = suggestions;
-          response(suggestions);
+          online = [searchEntry, ...suggestions];
+          show(online);
         } else {
-          suggestions = suggestions.concat(offlineSuggestions);
-          suggestions.unshift(searchEntry);
-          response(suggestions);
+          show([searchEntry, ...suggestions, ...offline]);
         }
-      });
-    },
-    appendTo: '#music-input-card',
-    open: function() {
-      // align the autocomplete box with the card instead of the input field
-      $('#music-input-card > ul').css({left: '0px'});
-    },
-    select: function(event, ui) {
-      let origEvent = event;
-      while (origEvent.originalEvent !== undefined) {
-        // @ts-ignore https://stackoverflow.com/a/7317068
-        origEvent = origEvent.originalEvent;
+      })
+      .catch((error) => console.error(error));
+  }
+
+  function select(item: Suggestion) {
+    if (item.type == "search") {
+      requestNewMusic(item.value);
+    } else if (item.type == "error") {
+      return;
+    } else if (item.type == "youtube-online") {
+      requestNewMusic(item.value, "youtube");
+    } else if (item.type == "spotify-online") {
+      if (typeof item.key !== "string") {
+        throw new Error(`key not a url for spotify online suggestion: ${item}`);
       }
-
-      const elem = $(origEvent.target);
-      if (elem.hasClass('.suggestion-inserter') ||
-          elem.parents('.suggestion-inserter').length > 0) {
-        // the insert button was clicked,
-        // insert the text (default behavior)
-        return true;
-      }
-
-      // the text was clicked, push the song and clear the input box
-      if (ui.item.type == 'search') {
-        requestNewMusic(ui.item.label);
-      } else if (ui.item.type == 'search' || ui.item.type == 'error') {
-        // do nothing
-      } else if (ui.item.type == 'youtube-online') {
-        requestNewMusic(ui.item.label, 'youtube');
-      } else if (ui.item.type == 'spotify-online') {
-        requestNewMusic(ui.item.key, 'spotify');
-      } else if (ui.item.type == 'soundcloud-online') {
-        requestNewMusic(ui.item.label, 'soundcloud');
-      } else if (ui.item.type == 'jamendo-online') {
-        requestNewMusic(ui.item.label, 'jamendo');
-      } else {
-        requestArchivedMusic(ui.item.key, ui.item.label);
-      }
-      return false;
-    },
-    focus: function(event, ui) {
-      return false;
-    },
-  }).data('ui-autocomplete')._renderItem = function(ul, item) {
-    if (item.type == 'search') {
-      const term = $('<span>').text(item.label);
-      const additionalKeywords = $('<span>')
-          .addClass('additional-keywords')
-          .text(ADDITIONAL_KEYWORDS);
-      const forbiddenKeywords = $('<span>')
-          .addClass('forbidden-keywords')
-          .text(FORBIDDEN_KEYWORDS.split(/[\s,]+/).join(' '));
-      const suggestionDiv = $('<div>')
-          .append('<i class="fas fa-search suggestion-type"></i>')
-          .append(term)
-          .append(additionalKeywords);
-      suggestionDiv.append(forbiddenKeywords);
-      return $('<li class="ui-menu-item-with-icon"></li>')
-          .data('item.autocomplete', item)
-          .append(suggestionDiv)
-          .appendTo(ul);
-    }
-
-    if (item.type == 'error') {
-      const suggestionDiv = $('<div>')
-          .append('<i class="fas fa-question suggestion-type"></i>')
-          .append($('<em>').text('nothing found'));
-      return $('<li class="ui-menu-item-with-icon"></li>')
-          .data('item.autocomplete', item)
-          .append(suggestionDiv)
-          .appendTo(ul);
-    }
-
-    const icon = $('<i>')
-        .addClass('suggestion-type')
-        .addClass(item.type);
-    if (item.type.startsWith('local')) {
-      icon.addClass('fas')
-          .addClass('fa-hdd');
-    } else if (item.type.startsWith('youtube')) {
-      icon.addClass('fab')
-          .addClass('fa-youtube');
-    } else if (item.type.startsWith('spotify')) {
-      icon.addClass('fab')
-          .addClass('fa-spotify');
-    } else if (item.type.startsWith('soundcloud')) {
-      icon.addClass('fab')
-          .addClass('fa-soundcloud');
-    } else if (item.type.startsWith('jamendo')) {
-      icon.addClass('fas')
-          .addClass('fa-jamendo');
-    } else if (item.type.startsWith('playlog')) {
-      icon.addClass('fas')
-          .addClass('fa-wrench');
-    }
-
-    let suggestionDiv;
-    if (item.type.endsWith('placeholder')) {
-      const placeholder = $('<span>')
-          .addClass('placeholder')
-          .css('width', (30 + Math.random() * 50) + '%')
-          .css('animation-delay', (Math.random() * -10 - 60) + 's');
-      suggestionDiv = $('<div>')
-          .css('width', '100%')
-          .append(icon)
-          .append(placeholder);
+      requestNewMusic(item.key, "spotify");
+    } else if (item.type == "jamendo-online") {
+      requestNewMusic(item.value, "jamendo");
     } else {
-      suggestionDiv = $('<div>')
-          .text(item.label)
-          .prepend(icon);
+      if (typeof item.key !== "number") {
+        throw new Error(`key not a number for offline suggestion: ${item}`);
+      }
+      requestArchivedMusic(item.key, item.value);
     }
+  }
 
-    let infoText = '';
-    // add duration where the name is not identifying
-    if (item.confusable && item.hasOwnProperty('durationFormatted')) {
-      infoText += '[' + item.durationFormatted + '] ';
+  input.addEventListener("input", () => {
+    window.clearTimeout(timer);
+    if (!input.value.trim()) {
+      ++requestId;
+      closeMenu();
+    } else {
+      timer = window.setTimeout(() => search(input.value), 300);
     }
-    if (item.hasOwnProperty('counter')) {
-      infoText += '(' + item.counter + ')';
+  });
+
+  input.addEventListener("blur", () => window.setTimeout(closeMenu, 0));
+  menu.addEventListener("mousedown", (event) => {
+    if ((event.target as Element).closest("li")) event.preventDefault();
+  });
+  menu.addEventListener("click", (event) => {
+    const li = (event.target as Element).closest<HTMLLIElement>("li");
+    const item = li && items.get(li);
+    if (!item || item.type.endsWith("placeholder")) return;
+    if (
+      (event.target as Element).parentElement?.closest(".suggestion-inserter")
+    ) {
+      input.value = item.value;
+    } else {
+      select(item);
     }
+    closeMenu();
+  });
 
-    const infoDiv = $('<div>')
-        .addClass('autocomplete-info')
-        .text(infoText);
-    if (item.type.endsWith('online')) {
-      infoDiv.addClass('suggestion-inserter');
-      const insertIcon = $('<i>')
-          .addClass('fas')
-          .addClass('fa-reply')
-          .addClass('insert-icon');
-      infoDiv.append(insertIcon);
-    }
-
-    // For some reason, placeholder entries are assigned the ui-menu-divider
-    // class instead of the ui-menu-item class.
-    // It is unclear to me why, but since this leads to them being unclickable,
-    // the behavior is exactly what we want.
-
-    // modify the suggestions to contain an icon
-    return $('<li class="ui-menu-item-with-icon"></li>')
-        .data('item.autocomplete', item)
-        .append(suggestionDiv)
-        .append(infoDiv)
-        .appendTo(ul);
-  };
-
-  // set the autocomplete box's width to that of the card
-  jQuery.ui.autocomplete.prototype._resizeMenu = function() {
-    const ul = this.menu.element;
-    ul.outerWidth(this.element.outerWidth());
-    ul.outerWidth($('#current-song-card').outerWidth());
-    ul.css('left', $('#current-song-card').position()['left']);
-  };
+  document.addEventListener("mousedown", (event) => {
+    if (!card.contains(event.target as Node)) closeMenu();
+  });
 }
 
-$(document).ready(() => {
-  if (!window.location.pathname.endsWith('musiq/')) {
-    return;
-  }
-  onReady();
-});
+function initialize() {
+  if (window.location.pathname.endsWith("musiq/")) onReady();
+}
+
+whenReady(initialize);

@@ -1,224 +1,236 @@
 // Navbar
 .navbar {
-	padding-bottom: 0px;
+  padding-bottom: 0px;
+  padding-left: 16px;
+  padding-right: 16px;
 }
 .navbar-brand {
-	margin: 0px;
-	padding: 0px;
+  margin: 0px;
+  padding: 0px;
 }
 .navbar-toggler {
-	background-color: var(--elevated-background);
-	border-color: var(--list-border);
+  background-color: var(--elevated-background);
+  border-color: var(--list-border);
+}
+.navbar-toggler:focus {
+  box-shadow: none;
 }
 #navbar-icon {
-	fill: var(--normal-text);
+  fill: var(--normal-text);
 }
 #navbar-icon.partymode {
-	animation: rainbow 2.1s linear infinite;
+  animation: rainbow 2.1s linear infinite;
 }
 @keyframes rainbow {
-	/* Only specifying two keyframes does not result in a rainbow.
+  /* Only specifying two keyframes does not result in a rainbow.
 	Probably rgb values are interpolated. */
-	from, to { fill: hsl(324, 13%, 62%); }
-	10%      { fill: hsl(360, 13%, 62%); }
-	20%      { fill: hsl( 36, 13%, 62%); }
-	30%      { fill: hsl( 72, 13%, 62%); }
-	40%      { fill: hsl(108, 13%, 62%); }
-	50%      { fill: hsl(144, 13%, 62%); }
-	60%      { fill: hsl(180, 13%, 62%); }
-	70%      { fill: hsl(216, 13%, 62%); }
-	80%      { fill: hsl(252, 13%, 62%); }
-	90%      { fill: hsl(288, 13%, 62%); }
-}
-
-.alarm {
-	animation: fade 2.5s linear 4;
-}
-
-@keyframes fade {
-	  0% {background-color: var(--background)}
-	/*
-	 18% {background-color: var(--red)}
-	 48% {background-color: var(--red)}
-	 */
-	 18% {background-color: red;}
-	 48% {background-color: red;}
-	 80% {background-color: var(--background)}
-	100% {background-color: var(--background)}
+  from,
+  to {
+    fill: hsl(324, 13%, 62%);
+  }
+  10% {
+    fill: hsl(360, 13%, 62%);
+  }
+  20% {
+    fill: hsl(36, 13%, 62%);
+  }
+  30% {
+    fill: hsl(72, 13%, 62%);
+  }
+  40% {
+    fill: hsl(108, 13%, 62%);
+  }
+  50% {
+    fill: hsl(144, 13%, 62%);
+  }
+  60% {
+    fill: hsl(180, 13%, 62%);
+  }
+  70% {
+    fill: hsl(216, 13%, 62%);
+  }
+  80% {
+    fill: hsl(252, 13%, 62%);
+  }
+  90% {
+    fill: hsl(288, 13%, 62%);
+  }
 }
 
 #hashtag-container {
-	width: 60%;
-	text-align: center;
+  width: 60%;
+  text-align: center;
 }
-#hashtag-container>i {
-	color: var(--normal-text);
-	display: inline-block;
+#hashtag-container > i {
+  color: var(--normal-text);
+  display: inline-block;
 }
 #hashtag-text-container {
-	color: var(--normal-text);
-	vertical-align: middle;
-	display: inline-block;
+  color: var(--normal-text);
+  vertical-align: middle;
+  display: inline-block;
 
-	transition: max-width 0.5s ease;
-	/* subtract space for the plus icon */
-	overflow: hidden;
-	white-space: nowrap;
-	max-width: 70%;
+  transition: max-width 0.5s ease;
+  /* subtract space for the plus icon */
+  overflow: hidden;
+  white-space: nowrap;
+  max-width: 70%;
 }
 #hashtag-input {
-	visibility: hidden;
-	transition: max-width 0.5s ease;
+  visibility: hidden;
+  transition: max-width 0.5s ease;
 }
-#hashtag-input.shown, #hashtag-text-container.shown {
-	visibility: visible;
-	max-width: 70%;
+#hashtag-input.shown,
+#hashtag-text-container.shown {
+  visibility: visible;
+  max-width: 70%;
 }
-#hashtag-input.hidden, #hashtag-text-container.hidden {
-	max-width: 0%;
+#hashtag-input.hidden,
+#hashtag-text-container.hidden {
+  max-width: 0%;
 }
 
 // collapsible menu
 #menu {
-	margin: 16px;
-	margin-bottom: 0px;
-	font-size: xx-large;
-	color: var(--normal-text);
+  margin: 16px;
+  margin-bottom: 0px;
+  font-size: xx-large;
+  color: var(--normal-text);
 }
 #menu i {
-	padding: 5px;
+  padding: 5px;
 }
 #menu svg {
-	padding: 5px;
+  padding: 5px;
 }
 .with-description {
-	display: flex;
-	flex-direction: column;
-	align-items: center;
-	justify-content: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
 }
-.with-description>span {
-	margin-top: -5px;
-	font-size: small;
+.with-description > span {
+  margin-top: -5px;
+  font-size: small;
 }
 .menu-row {
-	display: flex;
-	justify-content: space-between;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
 }
-.menu-row>*{
-	min-width: 85px;
-	display: flex;
-	justify-content: center;
+.menu-row > :first-child {
+  justify-self: start;
+}
+.menu-row > :last-child {
+  justify-self: end;
+}
+.menu-row > * {
+  min-width: 85px;
+  display: flex;
+  justify-content: center;
 }
 
 #theme-container {
-	display: inline-block;
+  display: inline-block;
 
-	width: 1em;
-	height: 1em;
-	margin: 5px;
+  width: 1em;
+  height: 1em;
+  margin: 5px;
 }
 #user-color-container {
-	border-radius: 50%;
-	margin: 5px;
-	height: 1em;
-	width: 1em;
-	overflow: hidden;
+  border-radius: 50%;
+  margin: 5px;
+  height: 1em;
+  width: 1em;
+  overflow: hidden;
 }
 #user-color {
-	padding: 0px;
-	border: none;
-	outline: none;
+  padding: 0px;
+  border: none;
+  outline: none;
 
-	height: 200%;
-	transform: translateX(-10px) translateY(-10px);
-}
-
-#lights-indicator.icon-enabled {
-	color: yellow;
+  height: 200%;
+  transform: translateX(-10px) translateY(-10px);
 }
 
 #shareberry-icon {
-	fill: var(--normal-text);
-	margin-bottom: 3px;
+  fill: var(--normal-text);
+  margin-bottom: 3px;
 }
 
 #platform-controls {
-	display: flex;
-	align-items: center;
-	justify-content: center;
-	flex-wrap: wrap;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
 }
 
 #platform-controls > i.icon-enabled#youtube {
-	color: red /*youtube red*/;
+  color: red /*youtube red*/;
 }
 #platform-controls > i.icon-enabled#spotify {
-	color: #1ED760 /*spotify green*/;
-}
-#platform-controls > i.icon-enabled#soundcloud {
-	color: #F95401 /*soundcloud orange*/;
+  color: #1ed760 /*spotify green*/;
 }
 #platform-controls > i.icon-enabled#jamendo {
-	color: #ff1f59;
+  color: #ff1f59;
 }
 
 #content {
-	padding: 8px;
+  padding: 8px;
 }
 
 #feedback-title {
-	font-size: x-large;
+  font-size: x-large;
 }
 #feedback-modal .modal-content {
-	display: flex;
-	flex-direction: column;
+  display: flex;
+  flex-direction: column;
 }
 #feedback-modal .modal-content > * {
-	margin: 15px;
-	display: flex;
-	flex-direction: column;
-	align-items: center;
+  margin: 15px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
 }
-#feedback-modal .modal-content > * > *{
-	margin: 5px;
+#feedback-modal .modal-content > * > * {
+  margin: 5px;
 }
 #feedback-modal i {
-	font-size: xx-large;
-	margin-left: 5px;
-	margin-right: 5px;
+  font-size: xx-large;
+  margin-left: 5px;
+  margin-right: 5px;
 }
 #feedback-modal .fas.icon-enabled {
-	color: var(--yellow);
+  color: var(--yellow);
 }
 #feedback-links {
-	display: flex;
-	flex-direction: row;
+  display: flex;
+  flex-direction: row;
 }
 #feedback-links i {
-	margin-left: 15px;
-	margin-right: 15px;
+  margin-left: 15px;
+  margin-right: 15px;
 }
 #feedback-links i#github {
-	color: var(--contrast);
+  color: var(--contrast);
 }
 #feedback-links i#discord {
-	color: #5865f2;
+  color: #5865f2;
 }
 #feedback-links i#reddit {
-	color: #ff4500;
+  color: #ff4500;
 }
 
 footer {
-	position: fixed;
-	bottom: 0;
-	width: 100%;
-	margin-bottom: 1px;
-	display: flex;
-	justify-content: center;
-	font-size: small;
+  position: fixed;
+  bottom: 0;
+  width: 100%;
+  margin-bottom: 1px;
+  display: flex;
+  justify-content: center;
+  font-size: small;
 }
 footer > * {
-	margin: 0px 5px 0px 5px;
-	color: var(--normal-text);
+  margin: 0px 5px 0px 5px;
+  color: var(--normal-text);
 }

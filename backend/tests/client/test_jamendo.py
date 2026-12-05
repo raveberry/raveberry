@@ -1,3 +1,5 @@
+"""Integration tests for the Jamendo music provider."""
+
 import os
 
 from django.urls import reverse
@@ -21,6 +23,8 @@ expected_playlist = [
 
 
 class JamendoTests(MusicTest):
+    """Test interfacing with Jamendo."""
+
     def setUp(self) -> None:
         try:
             client_id = os.environ["JAMENDO_CLIENT_ID"]

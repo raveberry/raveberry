@@ -1,0 +1,20 @@
+services:
+  db:
+    image: postgres:18
+    environment:
+      - POSTGRES_DB=raveberry
+      - POSTGRES_USER=raveberry
+      - POSTGRES_PASSWORD=raveberry
+    restart: unless-stopped
+  redis:
+    image: redis
+  test:
+    image: raveberry-test
+    container_name: raveberry-test
+    depends_on:
+      - db
+      - redis
+    environment:
+      - PYTHONUNBUFFERED=1
+      - PYTHONOPTIMIZE=1
+      - MOPIDY_HOST=localhost

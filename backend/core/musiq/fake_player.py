@@ -1,14 +1,12 @@
+"""No-op player implementation used when no playback backend is available or desired."""
+
 from core.musiq import player
 
 
 class FakePlayer(player.Player):
-    def start_song(self, song, catch_up: float):
-        pass
+    """Player implementation that accepts commands without producing audio."""
 
-    def play_alarm(self, interrupt: bool, alarm_path: str) -> None:
-        pass
-
-    def play_backup_stream(self):
+    def start_song(self, song, catch_up: float | None):
         pass
 
 

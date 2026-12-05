@@ -1,8 +1,15 @@
-import {localStorageGet, registerSpecificState} from '../base';
-import {showPlayButton, showPauseButton} from './buttons';
-import {syncAudioStream} from './audio';
+import {
+  localStorageGet,
+  localStorageSet,
+  registerSpecificState,
+} from "../base";
+import { showPlayButton, showPauseButton } from "./buttons";
+import { syncAudioStream } from "./audio";
+import { whenReady, post, getElement } from "../util";
 
-export let state = null;
+export let state: MusiqState | null = null;
+export let loadFingerprint: Promise<string> | null = null;
+
 let animationInProgress = false;
 
 const downloadSvg = `
@@ -13,6 +20,21 @@ const downloadSvg = `
  </g>
 </svg>`;
 
+function assertColorIndication(
+  song: Song,
+): asserts song is Song &
+  Required<
+    Pick<Song, "requestedBy" | "requesterVote" | "upvotes" | "downvotes">
+  > {
+  if (
+    song.requestedBy === undefined ||
+    song.requesterVote === undefined ||
+    song.upvotes === undefined ||
+    song.downvotes === undefined
+  ) {
+    throw new Error("Song is missing color-indication data");
+  }
+}
 
 /** Clear any stored state. */
 export function clearState() {
@@ -21,166 +43,244 @@ export function clearState() {
 
 /** Update the musiq state.
  * @param {Object} newState an object containing all state information */
-export function updateState(newState) {
-  if (!('musiq' in newState)) {
+export async function updateState(newState: AppState) {
+  if (!newState.musiq) {
     // this state is not meant for a musiq update
     return;
   }
-  // create deep copy
-  let oldState = null;
-  if (state != null) {
-    oldState = jQuery.extend(true, {}, state);
+  const musiqState = newState.musiq;
+  const oldState = state === null ? null : structuredClone(state);
+  state = musiqState;
+
+  if (
+    musiqState.fraudPrevention &&
+    musiqState.fraudPrevention != "None" &&
+    musiqState.fraudPrevention != oldState?.fraudPrevention
+  ) {
+    if (
+      musiqState.fraudPrevention.toLowerCase().includes("fingerprint") &&
+      loadFingerprint == null
+    ) {
+      loadFingerprint = import("@fingerprintjs/fingerprintjs")
+        .then((FingerprintJS) => FingerprintJS.load({ monitoring: false }))
+        .then((fp) => fp.get())
+        .then((result) => result.visitorId);
+    }
+
+    function syncVotes(fingerprint: string | null = null) {
+      // get all cast votes from the local storage, honoring expiry
+      const votes = Object.fromEntries(
+        Object.keys({ ...localStorage })
+          .filter((key) => key.startsWith("vote-"))
+          .flatMap((key) => {
+            const value = localStorageGet(key);
+            return localStorage.getItem(key) === null
+              ? []
+              : [[key.substring("vote-".length), value]];
+          }),
+      );
+      // send them to the server to sync client and server vote state
+      const body = {
+        votes: JSON.stringify(votes),
+        color: localStorageGet("userColor"),
+        ...(fingerprint ? { fingerprint } : {}),
+      };
+      post(urls["musiq"]["sync-votes"], body).then(function (response) {
+        // overwrite client state with that from the server
+        const currentState = state;
+        if (!currentState) return;
+        for (const [key, value] of Object.entries(response.votes)) {
+          // only store positive integer keys and values in {-1, 0, 1}
+          if (
+            /^\d+$/.test(key) &&
+            typeof value === "string" &&
+            ["-1", "0", "1"].includes(value)
+          ) {
+            localStorageSet("vote-" + key, value, 1);
+          }
+          // only updating the keys sent from the server leads to a problem where
+          // votes for songs not in the server list might still have client-side votes
+          // but server side neutral state.
+          // A solution would be to iterate through the queue/storage and delete the vote for every song
+          // that is not in the server list.
+          // This happens rarely enough(?) that I don't care.
+        }
+        // update button state due to changed localstorage
+        const currentSong = currentState.currentSong;
+        if (currentSong !== null) {
+          updateButtonState(null, currentSong.queueKey);
+        }
+        document.querySelectorAll("#song-queue>li").forEach((li, index) => {
+          updateButtonState(li, currentState.songQueue[index].id);
+        });
+
+        const userColor =
+          document.querySelector<HTMLInputElement>("#user-color");
+        if (userColor) userColor.value = response.color;
+        localStorageSet("userColor", response.color, 1);
+      });
+    }
+
+    if (loadFingerprint !== null) {
+      syncVotes(await loadFingerprint);
+    } else {
+      syncVotes();
+    }
   }
 
   if (newState.playbackError) {
-    $('#current-song-title').css('color', 'var(--red)');
+    getElement<HTMLElement>("#current-song-title").style.color = "var(--red)";
   } else {
-    $('#current-song-title').css('color', 'var(--normal-text)');
+    getElement<HTMLElement>("#current-song-title").style.color =
+      "var(--normal-text)";
   }
 
   const currentSong = newState.musiq.currentSong;
   if (currentSong == null) {
-    state = newState.musiq;
-    $('#current-song-title').empty();
-    $('#current-song-title').append($('<em/>').text('Currently Empty'));
-    $('#current-song-title').trigger('change');
-    $('#current-song').removeClass('present');
-    $('#current-song').addClass('empty');
+    const title = getElement("#current-song-title");
+    const emptyTitle = document.createElement("em");
+    emptyTitle.textContent = "Currently Empty";
+    title.replaceChildren(emptyTitle);
+    title.dispatchEvent(new Event("change", { bubbles: true }));
+    const currentSongCard = getElement("#current-song");
+    currentSongCard.classList.remove("present");
+    currentSongCard.classList.add("empty");
 
-    $('#song-votes .vote-down').removeClass('pressed');
-    $('#song-votes .vote-up').removeClass('pressed');
-    $('#current-song-votes').text(0);
+    document
+      .querySelectorAll("#song-votes .vote-down, #song-votes .vote-up")
+      .forEach((button) => button.classList.remove("pressed"));
+    getElement("#current-song-votes").textContent = "0";
 
-    $('#progress-bar').css('transition', 'none');
-    $('#progress-bar').css('width', '0%');
+    const progressBar = getElement<HTMLElement>("#progress-bar");
+    progressBar.style.transition = "none";
+    progressBar.style.width = "0%";
     // Trigger a reflow, flushing the CSS changes
-    $('#progress-bar')[0].offsetHeight;
+    void progressBar.offsetHeight;
 
     showPlayButton();
   } else {
-    state = newState.musiq;
-
-    if (oldState == null ||
+    if (
+      oldState == null ||
       oldState.currentSong == null ||
-      oldState.currentSong.id != state.currentSong.id) {
+      oldState.currentSong.id != currentSong.id
+    ) {
       // only update the current song title if it changed,
       // so the marquee effect does not reset
-      insertDisplayName($('#current-song-title'), currentSong);
-      $('#current-song-title').trigger('change');
+      const title = getElement("#current-song-title");
+      insertDisplayName(title, currentSong);
+      title.dispatchEvent(new Event("change", { bubbles: true }));
     }
 
-    const previousVote = localStorageGet('vote-' + currentSong.queueKey);
-    if (previousVote == '+') {
-      $('#song-votes .vote-up').addClass('pressed');
-      $('#song-votes .vote-down').removeClass('pressed');
-    } else if (previousVote == '-') {
-      $('#song-votes .vote-down').addClass('pressed');
-      $('#song-votes .vote-up').removeClass('pressed');
-    } else {
-      $('#song-votes .vote-down').removeClass('pressed');
-      $('#song-votes .vote-up').removeClass('pressed');
-    }
+    updateButtonState(null, currentSong.queueKey);
 
-    $('#current-song-votes').text(currentSong.votes);
+    getElement("#current-song-votes").textContent = String(currentSong.votes);
 
     if (COLOR_INDICATION) {
-      const upvoteIndicators = $('#current-song-upvote-indicators');
-      const downvoteIndicators = $('#current-song-downvote-indicators');
-      upvoteIndicators.empty();
-      downvoteIndicators.empty();
+      assertColorIndication(currentSong);
+      const upvoteIndicators = getElement("#current-song-upvote-indicators");
+      const downvoteIndicators = getElement(
+        "#current-song-downvote-indicators",
+      );
+      upvoteIndicators.replaceChildren();
+      downvoteIndicators.replaceChildren();
       if (currentSong.requestedBy !== null) {
-        const requesterVoteIndicator = $('<i/>')
-            .addClass('fas')
-            .css("color", currentSong.requestedBy)
-            .css("font-size", "medium");
+        const requesterVoteIndicator = document.createElement("i");
+        requesterVoteIndicator.classList.add("fas");
+        requesterVoteIndicator.style.color = currentSong.requestedBy;
+        requesterVoteIndicator.style.fontSize = "medium";
         if (currentSong.requesterVote >= 0) {
           if (currentSong.requesterVote > 0) {
-            requesterVoteIndicator.addClass('fa-chevron-circle-up')
+            requesterVoteIndicator.classList.add("fa-chevron-circle-up");
           } else {
-            requesterVoteIndicator.addClass('fa-minus-circle')
+            requesterVoteIndicator.classList.add("fa-minus-circle");
           }
-          requesterVoteIndicator.appendTo(upvoteIndicators)
+          upvoteIndicators.append(requesterVoteIndicator);
         } else {
-          requesterVoteIndicator.addClass('fa-chevron-circle-down')
-              .appendTo(downvoteIndicators)
+          requesterVoteIndicator.classList.add("fa-chevron-circle-down");
+          downvoteIndicators.append(requesterVoteIndicator);
         }
       }
       for (const color of currentSong.upvotes) {
-        $('<i/>')
-            .addClass('fas')
-            .addClass('fa-chevron-circle-up')
-            .css("color", color)
-            .appendTo(upvoteIndicators);
+        const indicator = document.createElement("i");
+        indicator.classList.add("fas", "fa-chevron-circle-up");
+        indicator.style.color = color;
+        upvoteIndicators.append(indicator);
       }
       for (const color of currentSong.downvotes) {
-        $('<i/>')
-            .addClass('fas')
-            .addClass('fa-chevron-circle-down')
-            .css("color", color)
-            .appendTo(downvoteIndicators);
+        const indicator = document.createElement("i");
+        indicator.classList.add("fas", "fa-chevron-circle-down");
+        indicator.style.color = color;
+        downvoteIndicators.append(indicator);
       }
     }
 
-    $('#progress-bar').css('transition', 'none');
-    $('#progress-bar').css('width', state.progress + '%');
+    const progressBar = getElement<HTMLElement>("#progress-bar");
+    progressBar.style.transition = "none";
+    progressBar.style.width = musiqState.progress + "%";
     // Trigger a reflow, flushing the CSS changes
-    $('#progress-bar')[0].offsetHeight;
+    void progressBar.offsetHeight;
 
-    if (state.paused) {
+    if (musiqState.paused) {
       showPlayButton();
     } else {
       showPauseButton();
 
-      const duration = state.currentSong.duration;
+      const duration = currentSong.duration;
 
-      const played = state.progress / 100 * duration;
+      const played = (musiqState.progress / 100) * duration;
       const left = duration - played;
 
-      $('#progress-bar').css({
-        'transition': 'width ' + left + 's linear',
-        'width': '100%',
-      });
+      progressBar.style.transition = "width " + left + "s linear";
+      progressBar.style.width = "100%";
     }
   }
 
-  if (state.shuffle) {
-    $('#set-shuffle').removeClass('icon-disabled');
-    $('#set-shuffle').addClass('icon-enabled');
+  if (musiqState.shuffle) {
+    document.querySelector("#set-shuffle")?.classList.add("icon-enabled");
+    document.querySelector("#set-shuffle")?.classList.remove("icon-disabled");
   } else {
-    $('#set-shuffle').removeClass('icon-enabled');
-    $('#set-shuffle').addClass('icon-disabled');
+    document.querySelector("#set-shuffle")?.classList.remove("icon-enabled");
+    document.querySelector("#set-shuffle")?.classList.add("icon-disabled");
   }
-  if (state.repeat) {
-    $('#set-repeat').removeClass('icon-disabled');
-    $('#set-repeat').addClass('icon-enabled');
+  if (musiqState.repeat) {
+    getElement("#set-repeat").classList.add("icon-enabled");
+    getElement("#set-repeat").classList.remove("icon-disabled");
   } else {
-    $('#set-repeat').removeClass('icon-enabled');
-    $('#set-repeat').addClass('icon-disabled');
+    getElement("#set-repeat").classList.remove("icon-enabled");
+    getElement("#set-repeat").classList.add("icon-disabled");
   }
-  if (state.autoplay) {
-    $('#set-autoplay').removeClass('icon-disabled');
-    $('#set-autoplay').addClass('icon-enabled');
+  if (musiqState.autoplay) {
+    getElement("#set-autoplay").classList.add("icon-enabled");
+    getElement("#set-autoplay").classList.remove("icon-disabled");
   } else {
-    $('#set-autoplay').removeClass('icon-enabled');
-    $('#set-autoplay').addClass('icon-disabled');
-  }
-
-  $('#volume-slider').val(state.volume);
-  if (state.volume == 0) {
-    $('#volume-indicator').addClass('fa-volume-off');
-    $('#volume-indicator').removeClass('fa-volume-down');
-    $('#volume-indicator').removeClass('fa-volume-up');
-  } else if (state.volume <= 0.5) {
-    $('#volume-indicator').removeClass('fa-volume-off');
-    $('#volume-indicator').addClass('fa-volume-down');
-    $('#volume-indicator').removeClass('fa-volume-up');
-  } else {
-    $('#volume-indicator').removeClass('fa-volume-off');
-    $('#volume-indicator').removeClass('fa-volume-down');
-    $('#volume-indicator').addClass('fa-volume-up');
+    getElement("#set-autoplay").classList.remove("icon-enabled");
+    getElement("#set-autoplay").classList.add("icon-disabled");
   }
 
-  $('#total-time').text(state.totalTimeFormatted);
+  getElement<HTMLInputElement>("#volume-slider").value = String(
+    musiqState.volume,
+  );
+  if (musiqState.volume == 0) {
+    getElement("#volume-indicator").classList.add("fa-volume-off");
+    getElement("#volume-indicator").classList.remove(
+      "fa-volume-down",
+      "fa-volume-up",
+    );
+  } else if (musiqState.volume <= 0.5) {
+    getElement("#volume-indicator").classList.remove(
+      "fa-volume-off",
+      "fa-volume-up",
+    );
+    getElement("#volume-indicator").classList.add("fa-volume-down");
+  } else {
+    getElement("#volume-indicator").classList.remove(
+      "fa-volume-off",
+      "fa-volume-down",
+    );
+    getElement("#volume-indicator").classList.add("fa-volume-up");
+  }
+
+  getElement("#total-time").textContent = musiqState.totalTimeFormatted;
 
   /*
   <li class="list-group-item">
@@ -223,164 +323,170 @@ export function updateState(newState) {
  * @param {HTMLElement} element the div the displayname should be inserted into
  * @param {Object} song the song the info is taken from
  */
-function insertDisplayName(element, song) {
-  if (song.artist == null || song.artist == '') {
-    element.text(song.title);
+function insertDisplayName(element: HTMLElement, song: Song) {
+  if (song.artist == "") {
+    element.textContent = song.title;
   } else {
-    element.text(' – ' + song.title);
-    element.prepend($('<strong/>').text(song.artist));
+    element.textContent = " – " + song.title;
+    const artist = document.createElement("strong");
+    artist.textContent = song.artist;
+    element.prepend(artist);
   }
 }
 
 /** Create an empty queue entry.
  * @return {Object} the created queue item
  */
-function createQueueItem() {
-  const li = $('<li/>')
-      .addClass('list-group-item');
-  const entryDiv = $('<div/>')
-      .addClass('queue-entry')
-      .appendTo(li);
-  const downloadIcon = $('<div/>')
-      .addClass('download-icon')
-      .addClass('queue-handle')
-      .appendTo(entryDiv);
-  $('<div/>')
-      .addClass('download-overlay')
-      .appendTo(downloadIcon);
-  $(downloadSvg).appendTo(downloadIcon);
+function createQueueItem(): HTMLLIElement {
+  const create = (tag: string, ...classes: string[]): HTMLElement => {
+    const element = document.createElement(tag);
+    element.classList.add(...classes);
+    return element;
+  };
+  const li = document.createElement("li");
+  li.classList.add("list-group-item");
+  const entryDiv = create("div", "queue-entry");
+  li.append(entryDiv);
+  const downloadIcon = create("div", "download-icon", "queue-handle");
+  entryDiv.append(downloadIcon);
+  downloadIcon.append(create("div", "download-overlay"));
+  downloadIcon.insertAdjacentHTML("beforeend", downloadSvg);
 
-  $('<div/>')
-      .addClass('queue-index')
-      .addClass('queue-handle')
-      .appendTo(entryDiv)
-      .hide();
-  $('<div/>')
-      .addClass('queue-title')
-      .appendTo(entryDiv);
-  const info = $('<div/>')
-      .addClass('queue-info')
-      .appendTo(entryDiv);
-  $('<span/>')
-      .addClass('queue-info-time')
-      .appendTo(info);
-  $('<span/>')
-      .addClass('vote-indicators')
-      .appendTo(info);
-  const controls = $('<span/>')
-      .addClass('queue-info-controls')
-      .appendTo(info);
-  if (INTERACTIVITY === INTERACTIVITIES.fullVoting ||
-    INTERACTIVITY === INTERACTIVITIES.upvotesOnly) {
-    $('<i/>')
-        .addClass('fas')
-        .addClass('fa-chevron-circle-up')
-        .addClass('vote-up')
-        .appendTo(controls);
+  const index = create("div", "queue-index", "queue-handle");
+  index.style.display = "none";
+  entryDiv.append(index, create("div", "queue-title"));
+  const info = create("div", "queue-info");
+  entryDiv.append(info);
+  info.append(
+    create("span", "queue-info-time"),
+    create("span", "vote-indicators"),
+  );
+  const controls = create("span", "queue-info-controls");
+  info.append(controls);
+  if (
+    INTERACTIVITY === INTERACTIVITIES.fullVoting ||
+    INTERACTIVITY === INTERACTIVITIES.upvotesOnly
+  ) {
+    controls.append(create("i", "fas", "fa-chevron-circle-up", "vote-up"));
   }
   if (INTERACTIVITY === INTERACTIVITIES.fullVoting) {
-    $('<i/>')
-        .addClass('fas')
-        .addClass('fa-chevron-circle-down')
-        .addClass('vote-down')
-        .appendTo(controls);
+    controls.append(create("i", "fas", "fa-chevron-circle-down", "vote-down"));
   }
   if (CONTROLS_ENABLED) {
-    $('<i/>')
-        .addClass('fas')
-        .addClass('fa-level-up-alt')
-        .addClass('prioritize')
-        .appendTo(controls);
-    $('<i/>')
-        .addClass('fas')
-        .addClass('fa-trash-alt')
-        .addClass('remove')
-        .appendTo(controls);
+    controls.append(
+      create("i", "fas", "fa-level-up-alt", "prioritize"),
+      create("i", "fas", "fa-trash-alt", "remove"),
+    );
   }
   return li;
+}
+
+function updateButtonState(entry: Element | null, song_id: number) {
+  const previousVote = localStorageGet("vote-" + song_id);
+  if (entry == null) {
+    // current song
+    const up = getElement("#song-votes .vote-up");
+    const down = getElement("#song-votes .vote-down");
+    if (previousVote == "1") {
+      up.classList.add("pressed");
+      down.classList.remove("pressed");
+    } else if (previousVote == "-1") {
+      down.classList.add("pressed");
+      up.classList.remove("pressed");
+    } else {
+      down.classList.remove("pressed");
+      up.classList.remove("pressed");
+    }
+  } else {
+    const up = entry.querySelector(".vote-up");
+    const down = entry.querySelector(".vote-down");
+    if (!up || !down) return;
+    up.classList.remove("pressed");
+    down.classList.remove("pressed");
+    if (previousVote == "1") {
+      up.classList.add("pressed");
+    }
+    if (previousVote == "-1") {
+      down.classList.add("pressed");
+    }
+  }
 }
 
 /** Update a given queue entry with the information from a given song.
  * @param {Object} entry the list item to be updated
  * @param {Object} song the song containing all information
  */
-function updateInformation(entry, song) {
-  const index = entry.find('.queue-index');
-  if (INTERACTIVITY === INTERACTIVITIES.upvotesOnly ||
-    INTERACTIVITY === INTERACTIVITIES.fullVoting) {
-    index.text(song.votes);
+function updateInformation(entry: HTMLElement, song: QueuedSong) {
+  const index = getElement(".queue-index", entry);
+  if (
+    INTERACTIVITY === INTERACTIVITIES.upvotesOnly ||
+    INTERACTIVITY === INTERACTIVITIES.fullVoting
+  ) {
+    index.textContent = String(song.votes);
   } else {
-    index.text(song.index);
+    index.textContent = String(song.index);
   }
-  const downloadIcon = entry.find('.download-icon');
+  const downloadIcon = getElement<HTMLElement>(".download-icon", entry);
   if (song.internalUrl) {
-    downloadIcon.hide();
-    index.show();
+    downloadIcon.style.display = "none";
+    index.style.display = "";
   } else {
-    downloadIcon.show();
-    index.hide();
+    downloadIcon.style.display = "";
+    index.style.display = "none";
   }
 
-  const title = entry.find('.queue-title');
+  const title = getElement<HTMLElement>(".queue-title", entry);
   insertDisplayName(title, song);
 
-  const time = entry.find('.queue-info-time');
-  time.text(song.durationFormatted);
+  const time = getElement(".queue-info-time", entry);
+  time.textContent = song.durationFormatted;
 
   if (COLOR_INDICATION) {
-    const voteIndicators = entry.find('.vote-indicators');
-    voteIndicators.empty();
+    assertColorIndication(song);
+    const voteIndicators = getElement(".vote-indicators", entry);
+    voteIndicators.replaceChildren();
     if (song.requestedBy !== null) {
-      const requesterVoteIndicator = $('<i/>')
-          .addClass('fas')
-          .css("color", song.requestedBy)
-          .css("font-size", "small")
-          .appendTo(voteIndicators);
+      const requesterVoteIndicator = document.createElement("i");
+      requesterVoteIndicator.classList.add("fas");
+      requesterVoteIndicator.style.color = song.requestedBy;
+      requesterVoteIndicator.style.fontSize = "small";
       if (song.requesterVote < 0) {
-        requesterVoteIndicator.addClass('fa-chevron-circle-down')
+        requesterVoteIndicator.classList.add("fa-chevron-circle-down");
       } else if (song.requesterVote == 0) {
-        requesterVoteIndicator.addClass('fa-minus-circle')
+        requesterVoteIndicator.classList.add("fa-minus-circle");
       } else {
-        requesterVoteIndicator.addClass('fa-chevron-circle-up')
+        requesterVoteIndicator.classList.add("fa-chevron-circle-up");
       }
+      voteIndicators.append(requesterVoteIndicator);
     }
     for (const color of song.upvotes) {
-      $('<i/>')
-          .addClass('fas')
-          .addClass('fa-chevron-circle-up')
-          .css("color", color)
-          .appendTo(voteIndicators);
+      const indicator = document.createElement("i");
+      indicator.classList.add("fas", "fa-chevron-circle-up");
+      indicator.style.color = color;
+      voteIndicators.append(indicator);
     }
     for (const color of song.downvotes) {
-      $('<i/>')
-          .addClass('fas')
-          .addClass('fa-chevron-circle-down')
-          .css("color", color)
-          .appendTo(voteIndicators);
+      const indicator = document.createElement("i");
+      indicator.classList.add("fas", "fa-chevron-circle-down");
+      indicator.style.color = color;
+      voteIndicators.append(indicator);
     }
   }
 
-  const previousVote = localStorageGet('vote-' + song.id);
-  if (previousVote == '+') {
-    const up = entry.find('.vote-up');
-    up.addClass('pressed');
-  }
-  if (previousVote == '-') {
-    const down = entry.find('.vote-down');
-    down.addClass('pressed');
-  }
+  updateButtonState(entry, song.id);
 }
 
 /** Apply the given state without any animation from scratch.
  * @param {Object} newState the new state object
  */
-function rebuildSongQueue(newState) {
+function rebuildSongQueue(newState: MusiqState) {
   animationInProgress = false;
-  $('#song-queue').empty();
-  $.each(newState.songQueue, function(index, song) {
+  const queue = getElement("#song-queue");
+  queue.replaceChildren();
+  newState.songQueue.forEach((song) => {
     const queueEntry = createQueueItem();
     updateInformation(queueEntry, song);
-    queueEntry.appendTo($('#song-queue'));
+    queue.append(queueEntry);
   });
 }
 
@@ -388,15 +494,16 @@ function rebuildSongQueue(newState) {
  * @param {Object} oldState the current state from which the animations start
  * @param {Object} newState the new state to which it should be animated
  */
-function applyQueueChange(oldState, newState) {
+function applyQueueChange(oldState: MusiqState | null, newState: MusiqState) {
   if (animationInProgress) return;
 
   if (oldState == null) {
     rebuildSongQueue(newState);
   } else {
+    const queue = getElement("#song-queue");
     // find mapping from old to new indices
-    const newIndices = [];
-    $.each(oldState.songQueue, function(oldIndex, song) {
+    const newIndices: number[] = [];
+    oldState.songQueue.forEach((song) => {
       const newIndex = newState.songQueue.findIndex((other) => {
         return other.id == song.id;
       });
@@ -404,13 +511,12 @@ function applyQueueChange(oldState, newState) {
     });
 
     // add new songs
-    $.each(newState.songQueue, function(newIndex, song) {
+    newState.songQueue.forEach((song, newIndex) => {
       if (!newIndices.includes(newIndex)) {
         // song was not present in old indices -> append new song to the end
         const queueEntry = createQueueItem();
-        queueEntry.css('opacity', '0');
-
-        queueEntry.appendTo($('#song-queue'));
+        queueEntry.style.opacity = "0";
+        queue.append(queueEntry);
 
         // store its target index in our array
         newIndices.push(newIndex);
@@ -420,34 +526,44 @@ function applyQueueChange(oldState, newState) {
     // initiate transition to their new positions
     let animationNeeded = false;
     const transitionDuration = 0.5;
-    $('#song-queue>li').css('top', '0px');
-    $('#song-queue>li').css('transition',
-        'top ' + transitionDuration + 's ease, ' +
-        'opacity ' + transitionDuration + 's ease');
+    const rows = queue.querySelectorAll(":scope > li");
+    rows.forEach((li) => {
+      (li as HTMLElement).style.top = "0px";
+      (li as HTMLElement).style.transition =
+        "top " +
+        transitionDuration +
+        "s ease, " +
+        "opacity " +
+        transitionDuration +
+        "s ease";
+    });
 
-    let liHeight = $('#song-queue>li').first().outerHeight();
-    liHeight -= parseFloat($('#song-queue>li').first()
-        .css('border-bottom-width'));
+    const firstRow = rows[0] as HTMLElement;
+    const liHeight = firstRow
+      ? firstRow.getBoundingClientRect().height -
+        parseFloat(getComputedStyle(firstRow).borderBottomWidth)
+      : 0;
 
-    $('#song-queue>li').each(function(index, li) {
+    rows.forEach((li, index) => {
+      const row = li as HTMLElement;
       if (newIndices[index] == -1) {
         // item was deleted
         animationNeeded = true;
-        $(li).css('opacity', '0');
+        row.style.opacity = "0";
       } else if (index >= oldState.songQueue.length) {
         // item was added just now
         // make new songs visible
         animationNeeded = true;
-        $(li).css('opacity', '1');
+        row.style.opacity = "1";
         const delta = (newIndices[index] - index) * liHeight;
-        $(li).css('top', delta + 'px');
+        row.style.top = delta + "px";
       } else {
         // update information of existing songs directly
         // instead of after the animation.
         // -> faster updates and updates for cases where no animation is started
         // (e.g. placeholder updates)
         const song = newState.songQueue[newIndices[index]];
-        updateInformation($(li), song);
+        updateInformation(row, song);
 
         // skip items that don't move at all
         if (newIndices[index] == index) {
@@ -456,26 +572,30 @@ function applyQueueChange(oldState, newState) {
         // item was moved
         animationNeeded = true;
         const delta = (newIndices[index] - index) * liHeight;
-        $(li).css('top', delta + 'px');
+        row.style.top = delta + "px";
       }
     });
 
     if (animationNeeded) {
       animationInProgress = true;
       // update queue after animations
-      setTimeout(function() {
-        $('#song-queue>li').css('transition', 'none');
+      setTimeout(function () {
+        queue.querySelectorAll(":scope > li").forEach((li) => {
+          (li as HTMLElement).style.transition = "none";
+        });
         // update the queue to the now current state
-        rebuildSongQueue(state);
+        if (state) rebuildSongQueue(state);
       }, transitionDuration * 1000);
     } else {
-      $('#song-queue>li').css('transition', 'none');
+      rows.forEach((li) => {
+        (li as HTMLElement).style.transition = "none";
+      });
     }
   }
 }
 
-$(document).ready(() => {
-  if (!window.location.pathname.endsWith('musiq/')) {
+whenReady(() => {
+  if (!window.location.pathname.endsWith("musiq/")) {
     return;
   }
   registerSpecificState(updateState);

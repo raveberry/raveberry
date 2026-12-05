@@ -1,35 +1,50 @@
+"""Integration tests for the YouTube music provider."""
+
 import os
 import sys
-from typing import Callable, Optional
+from unittest import skip, skipIf
+from collections.abc import Callable
 
 import yt_dlp
 from django.conf import settings
 from django.urls import reverse
-from unittest import skip, skipIf
 
+from core.musiq import mopidy_player
 from core.musiq.youtube import Youtube
 from core.settings import storage
 from tests.music_test import MusicTest
 
 
 class YoutubeDLLogger:
+    """Tests might always fail due to Youtube-side changes.
+    Skip tests on any error in order to prevent these changes from failing our tests."""
+
     def __init__(self, test: MusicTest):
         self.test = test
 
-    @classmethod
-    def debug(cls, msg: str) -> None:
+    def debug(self, message: str) -> None:
         pass
 
-    @classmethod
-    def warning(cls, msg: str) -> None:
+    def info(self, message: str) -> None:
         pass
 
-    def error(self, msg: str) -> None:
+    def warning(self, message: str, **_kwargs) -> None:
+        pass
+
+    def error(self, message: str) -> None:
         self.test.tearDown()
-        self.test.skipTest(msg)
+        self.test.skipTest(message)
+
+    def stdout(self, message: str) -> None:
+        pass
+
+    def stderr(self, message: str) -> None:
+        pass
 
 
 class YoutubeTests(MusicTest):
+    """Test interfacing with Youtube."""
+
     def setUp(self) -> None:
         super().setUp()
         try:
@@ -58,6 +73,10 @@ class YoutubeTests(MusicTest):
         #        if os.path.isfile(member_path):
         #            os.remove(member_path)
 
+        # mute player for testing
+        self.player = mopidy_player.PLAYER
+        self.player.mixer.set_volume(0)
+
     def _poll_musiq_state(
         self, break_condition: Callable[[dict], bool], timeout: float = 1
     ) -> dict:
@@ -72,7 +91,7 @@ class YoutubeTests(MusicTest):
                 for line in log:
                     pass
                 last_line = line
-                if (
+                if last_line is not None and (
                     "ERROR: No video formats found" in last_line
                     or "ERROR: Unable to download webpage" in last_line
                 ):
@@ -80,7 +99,7 @@ class YoutubeTests(MusicTest):
             raise
 
     def _post_request(
-        self, url: str, query: Optional[str] = None, playlist: bool = False
+        self, url: str, query: str | None = None, playlist: bool = False
     ) -> None:
         if not query:
             response = self.client.post(reverse(url))

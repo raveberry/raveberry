@@ -1,6 +1,7 @@
 """This module handles realtime communication via websockets."""
+
 import json
-from typing import Any, Dict
+from typing import Any
 
 from asgiref.sync import async_to_sync
 from channels.generic.websocket import WebsocketConsumer
@@ -9,15 +10,13 @@ from django.core.handlers.wsgi import WSGIRequest
 from django.http import JsonResponse
 
 
-def send_state(state: Dict[str, Any]) -> None:
-    """Sends the given dictionary as a state update to all connected clients."""
+def send_state(state: dict[str, Any]) -> None:
     data = {"type": "state_update", "state": state}
     channel_layer = get_channel_layer()
     async_to_sync(channel_layer.group_send)("state", data)
 
 
 def get_state(_request: WSGIRequest, module) -> JsonResponse:
-    """Calls the get_state function of the given module and returns its result."""
     state = module.state_dict()
     return JsonResponse(state)
 
@@ -32,9 +31,11 @@ class StateConsumer(WebsocketConsumer):
     def disconnect(self, code: int) -> None:
         async_to_sync(self.channel_layer.group_discard)("state", self.channel_name)
 
-    def receive(self, text_data: str = None, bytes_data: bytes = None) -> None:
+    def receive(
+        self, text_data: str | None = None, bytes_data: bytes | None = None
+    ) -> None:
         pass
 
-    def state_update(self, event: Dict[str, Any]):
+    def state_update(self, event: dict[str, Any]):
         """Receives a message from the room group and sends it back to the websocket."""
         self.send(text_data=json.dumps(event["state"]))

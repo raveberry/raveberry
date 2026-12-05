@@ -1,3 +1,5 @@
+"""Integration tests for queue manipulation and voting."""
+
 import json
 import logging
 
@@ -9,6 +11,8 @@ from tests.music_test import MusicTest
 
 
 class QueueTests(MusicTest):
+    """Verify queue manipulation."""
+
     def setUp(self) -> None:
         super().setUp()
         self._setup_test_library()
@@ -111,6 +115,8 @@ class QueueTests(MusicTest):
 
 
 class QueueVotingTests(MusicTest):
+    """Verify that votes reorder or remove queued songs."""
+
     def setUp(self) -> None:
         super().setUp()
         self._setup_test_library()

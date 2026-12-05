@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from typing import List, Optional, Tuple
+from types import MethodType
 from urllib.parse import urlparse
 
 import spotipy
@@ -13,17 +13,17 @@ from spotipy import SpotifyOAuth, SpotifyStateError
 from core.musiq import song_utils
 from core.musiq.playlist_provider import PlaylistProvider
 from core.musiq.song_provider import SongProvider
-from core.musiq.spotify_web import OAuthClient
 from core.settings import storage
-from core import redis
 
 
-class staticproperty(property):
+class StaticProperty(property):
+    """Property descriptor that allows accessing functions as if they were attributes."""
+
     def __get__(self, cls, owner):
         return classmethod(self.fget).__get__(None, owner)()
 
 
-def _get_auth_response_storage(self, open_browser=False):
+def _get_auth_response_storage(self, _open_browser: bool = False):
     response = storage.get("spotify_authorized_url")
     state, code = SpotifyOAuth.parse_auth_response_url(response)
     if self.state is not None and self.state != state:
@@ -47,15 +47,17 @@ class DatabaseCacheHandler(spotipy.CacheHandler):
 class Spotify:
     """This class contains code for both the song and playlist provider"""
 
-    _device_api = None  # type: ignore[assignment]
-    _mopidy_api = None  # type: ignore[assignment]
+    _api = None  # type: ignore[assignment]
 
     @staticmethod
-    def device_api():
-        client_id = storage.get(key="spotify_device_client_id")
-        client_secret = storage.get(key="spotify_device_client_secret")
+    def create_api():
+        client_id = storage.get(key="spotify_client_id")
+        client_secret = storage.get(key="spotify_client_secret")
         redirect_uri = storage.get(key="spotify_redirect_uri")
-        scope = "user-read-playback-state user-modify-playback-state playlist-read-private playlist-read-collaborative user-library-read"
+        scope = (
+            "user-read-playback-state user-modify-playback-state user-library-read "
+            "playlist-read-private playlist-read-collaborative"
+        )
 
         auth_manager = SpotifyOAuth(
             client_id=client_id,
@@ -63,48 +65,33 @@ class Spotify:
             redirect_uri=redirect_uri,
             scope=scope,
             cache_handler=DatabaseCacheHandler(),
+            open_browser=False,
         )
-        auth_manager._get_auth_response_interactive = (
-            _get_auth_response_storage.__get__(auth_manager)
-        )
-
-        return spotipy.Spotify(auth_manager=auth_manager)
-
-    @staticmethod
-    def mopidy_api():
-        client_id = storage.get(key="spotify_mopidy_client_id")
-        client_secret = storage.get(key="spotify_mopidy_client_secret")
-        return OAuthClient(
-            base_url="https://api.spotify.com/v1",
-            refresh_url="https://auth.mopidy.com/spotify/token",
-            client_id=client_id,
-            client_secret=client_secret,
+        # Usually, a browser window is opened to authorize the Spotify client
+        # Since Raveberry might run anywhere, we need to avoid this
+        # Instead of interactive authorization, we patch in a separate method
+        # that uses the previously provided value from the database
+        # pylint: disable=protected-access
+        auth_manager._get_auth_response_interactive = MethodType(
+            _get_auth_response_storage,
+            auth_manager,
         )
 
-    @staticmethod
-    def create_device_api():
-        Spotify._device_api = Spotify.device_api()
+        Spotify._api = spotipy.Spotify(auth_manager=auth_manager)
+        return Spotify._api
 
-    @staticmethod
-    def create_mopidy_api():
-        Spotify._mopidy_api = Spotify.mopidy_api()
-
-    @staticproperty
-    def api(cls):
+    # The decorator transforms api(cls) into a class-bound descriptor, self is not passed.
+    @StaticProperty
+    def api(cls):  # pylint: disable=no-self-argument
         """Returns the spotify client if it was already created.
         If not, it is created using the spotify credentials from the database."""
-        if redis.get("active_player") == "spotify":
-            if cls._device_api is None:
-                cls.create_device_api()
-            return cls._device_api
-        elif redis.get("active_player") == "mopidy":
-            if cls._mopidy_api is None:
-                cls.create_mopidy_api()
-            return cls._mopidy_api
+        if cls._api is None:
+            cls.create_api()
+        return cls._api
 
     def get_search_suggestions(
         self, query: str, playlist: bool
-    ) -> List[Tuple[str, str]]:
+    ) -> list[tuple[str, str]]:
         """Returns a list of suggested items for the given query.
         Returns playlists if :param playlist: is True, songs otherwise."""
         result = self.api.search(
@@ -150,23 +137,21 @@ class SpotifySongProvider(SongProvider, Spotify):
 
     @staticmethod
     def get_id_from_internal_url(url: str) -> str:
-        """Returns the internal id based on the given url."""
         return url.split(":")[-1]
 
-    def __init__(self, query: Optional[str], key: Optional[int]) -> None:
+    def __init__(self, query: str | None, key: int | None) -> None:
         self.type = "spotify"
         super().__init__(query, key)
 
     def check_available(self) -> bool:
         if not self.gather_metadata():
             return False
-        # the default bitrate of mopidy-spotify is 160kbps
+        # the default "High" bitrate is 160kbps
         # estimate the size of a song by multiplying with its duration
         size = self.metadata["duration"] * 160 / 8 * 1000
         return self.check_not_too_large(size)
 
     def gather_metadata(self) -> bool:
-        """Fetches metadata for this song's uri from Spotify."""
         if not self.id:
             results = self.api.search(self.query, type="track")
 
@@ -193,7 +178,7 @@ class SpotifySongProvider(SongProvider, Spotify):
             return False
         return True
 
-    def get_internal_url(self) -> str:
+    def _get_internal_url(self) -> str:
         if not self.id:
             raise ValueError()
         return "spotify:track:" + self.id
@@ -231,7 +216,7 @@ class SpotifyPlaylistProvider(PlaylistProvider, Spotify):
     """This class handles Spotify Playlists."""
 
     @staticmethod
-    def get_id_from_external_url(url: str) -> Optional[str]:
+    def get_id_from_external_url(url: str) -> str | None:
         if not (
             url.startswith("https://open.spotify.com/playlist/")
             or url.startswith("https://open.spotify.com/artist/")
@@ -240,7 +225,7 @@ class SpotifyPlaylistProvider(PlaylistProvider, Spotify):
             return None
         return urlparse(url).path.split("/")[-1]
 
-    def __init__(self, query: Optional[str], key: Optional[int]) -> None:
+    def __init__(self, query: str | None, key: int | None) -> None:
         self.type = "spotify"
         # can be one of playlists, artists or albums
         # defaults to playlist, only changes if an artist or album is found during search_id
@@ -258,7 +243,7 @@ class SpotifyPlaylistProvider(PlaylistProvider, Spotify):
                 self._spotify_type = "album"
             super().__init__(query, key)
 
-    def search_id(self) -> Optional[str]:
+    def search_id(self) -> str | None:
         result = self.api.search(self.query, limit=1, type="album,artist,playlist")
 
         try:
@@ -286,9 +271,9 @@ class SpotifyPlaylistProvider(PlaylistProvider, Spotify):
             if self._spotify_type == "playlist":
                 result = self.api.playlist(self.id, fields="name")
             elif self._spotify_type == "artist":
-                result = self.api.artist(self.id, fields="name")
+                result = self.api.artist(self.id)
             elif self._spotify_type == "album":
-                result = self.api.album(self.id, fields="name")
+                result = self.api.album(self.id)
             else:
                 assert False
             self.title = result["name"]
@@ -318,7 +303,6 @@ class SpotifyPlaylistProvider(PlaylistProvider, Spotify):
         elif self._spotify_type == "album":
             result = self.api.album_tracks(
                 self.id,
-                fields="items(external_urls(spotify))",
                 limit=storage.get("max_playlist_items"),
             )
             tracks = result["items"]

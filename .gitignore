@@ -1,3 +1,4 @@
+.env
 __pycache__
 *.pyc
 *.swp
@@ -25,7 +26,7 @@ __pycache__
 
 # generated static files
 /backend/static/admin
-/backend/static/bundle.js
+/backend/static/*.js
 /backend/static/*.css
 /backend/static/*.css.map
 /backend/static/*.woff2
@@ -39,7 +40,6 @@ __pycache__
 
 # instance-specifig config files
 /backend/config/secret_key.txt
-/backend/config/homewifi
 /backend/config/youtube_cookies.pickle
 /backend/config/cache_dir
 

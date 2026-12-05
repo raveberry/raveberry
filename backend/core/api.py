@@ -1,4 +1,5 @@
 """This module contains all public api endpoints."""
+
 import re
 
 from django.core.handlers.wsgi import WSGIRequest
@@ -27,13 +28,11 @@ def post_song(request: WSGIRequest) -> HttpResponse:
         providers = musiq.get_providers(query)
     except ProviderError as error:
         return HttpResponseBadRequest(str(error))
-    provider = musiq.try_providers(request.session.session_key, providers)
+    provider = musiq.try_providers(request.session.session_key or "", providers)
     if provider.error:
         return HttpResponseBadRequest(provider.error)
     return HttpResponse(provider.ok_message)
 
 
 def version(request: WSGIRequest) -> HttpResponse:
-    """Return the version of the running instance."""
-
     return HttpResponse(f"Raveberry version {conf.VERSION}")

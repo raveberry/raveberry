@@ -1,61 +1,94 @@
-import {state} from './update';
+import { loadFingerprint, state } from "./update";
 import {
-  localStorageGet, localStorageSet,
-  infoToast, successToast, warningToast, errorToast,
-} from '../base';
+  localStorageGet,
+  localStorageSet,
+  infoToast,
+  successToast,
+  warningToast,
+  errorToast,
+} from "../base";
+import { get, getElement, post, whenReady } from "../util";
+import { Modal } from "bootstrap";
 
 /** Finds the song key to a given HTML element.
  * @param {HTMLElement} element an element that is part of a queue entry
  * @return {number} id of the song represented in the entry
  */
-export function keyOfElement(element) {
-  // takes a jquery element and returns the index of it in the song queue
-  let index = element.closest('.queue-entry').parent().index();
-  // if the element is currently being reordered,
-  // look into its index span for the index
-  if (index == -1) {
-    let el = element.find('.queue-index');
-    if (index.length == 0) {
-      el = element.closest('.queue-entry').find('.queue-index');
-    }
-    index = el.text() - 1;
-  }
-  return state.songQueue[index].id;
+export function keyOfElement(element: Element) {
+  const entry = element.closest(".queue-entry");
+  if (!entry) return -1;
+  const row = entry.parentElement;
+  if (!row?.parentElement || state == null) return -1;
+  const index = Array.from(row.parentElement.children).indexOf(row);
+  return state.songQueue[index].id ?? -1;
 }
 
 /** Checks if playlist mode is enabled.
  * @return {boolean} whether playlist mode is currently enabled.
  */
 export function playlistEnabled() {
-  return $('#playlist-mode').hasClass('icon-enabled');
+  return getElement("#playlist-mode").classList.contains("icon-enabled");
 }
 
 /** Disable playlist mode by modifying the respective classes. */
 export function disablePlaylistMode() {
-  $('#playlist-mode').removeClass('icon-enabled');
-  $('#playlist-mode').addClass('icon-disabled');
-  $('#request-radio').removeClass('icon-enabled');
-  $('#request-radio').addClass('icon-disabled');
-  $('#shuffle-all').removeClass('icon-enabled');
-  $('#shuffle-all').addClass('icon-disabled');
-  $('#remove-all').removeClass('icon-enabled');
-  $('#remove-all').addClass('icon-disabled');
+  for (const selector of [
+    "#playlist-mode",
+    "#request-radio",
+    "#shuffle-all",
+    "#remove-all",
+  ]) {
+    const element = document.querySelector(selector);
+    element?.classList.remove("icon-enabled");
+    element?.classList.add("icon-disabled");
+  }
 }
 
 /** Morph the pause button into the play button. */
 export function showPlayButton() {
-  $('#play').before($('#pause'));
-  setTimeout(function() {
-    $('#play-button-container').removeClass('morphed');
+  getElement("#play").before(getElement("#pause"));
+  setTimeout(function () {
+    getElement("#play-button-container").classList.remove("morphed");
   }, 50);
 }
 
 /** Morph the play button into the pause button. */
 export function showPauseButton() {
-  $('#pause').before($('#play'));
-  setTimeout(function() {
-    $('#play-button-container').addClass('morphed');
+  getElement("#pause").before(getElement("#play"));
+  setTimeout(function () {
+    getElement("#play-button-container").classList.add("morphed");
   }, 50);
+}
+
+async function requestMusic(
+  key: number | null,
+  query: string,
+  platform: string | unknown,
+) {
+  const body: Record<string, unknown> = {
+    query: query,
+    playlist: playlistEnabled(),
+    platform: platform,
+  };
+  if (key !== null) {
+    body["key"] = key;
+  }
+
+  if (loadFingerprint !== null) {
+    body["fingerprint"] = await loadFingerprint;
+  }
+
+  infoToast("searching...", '"' + query + '"');
+  const musicInput = getElement<HTMLInputElement>("#music-input");
+  musicInput.value = "";
+  musicInput.dispatchEvent(new Event("change", { bubbles: true }));
+  disablePlaylistMode();
+  post(urls["musiq"]["request-music"], body)
+    .then(function (response) {
+      successToast(response.message, '"' + query + '"');
+      localStorageSet("vote-" + response.key, "1", 1);
+    })
+    .catch((error) => errorToast(error.message, '"' + query + '"'));
 }
 
 /** Request an archived music item.
@@ -63,44 +96,25 @@ export function showPauseButton() {
  * @param {string} query the query that lead to this entry
  * @param {string} platform the platform the music should be played from
  */
-export function requestArchivedMusic(key, query,
-    platform = localStorageGet('platform')) {
-  $.post(urls['musiq']['request-music'],
-      {
-        key: key,
-        query: query,
-        playlist: playlistEnabled(),
-        platform: platform,
-      }).done(function(response) {
-    successToast(response.message, '"' + query + '"');
-    localStorageSet('vote-' + response.key, '+', 7);
-  }).fail(function(response) {
-    errorToast(response.responseText, '"' + query + '"');
-  });
-  infoToast('searching...', '"' + query + '"');
-  $('#music-input').val('').trigger('change');
-  disablePlaylistMode();
+export function requestArchivedMusic(
+  key: number,
+  query: string,
+  platform: string | unknown = localStorageGet("platform"),
+) {
+  if (key == -1) requestMusic(null, query, platform);
+  else requestMusic(key, query, platform);
 }
 
 /** Request a new music item.
  * @param {string} query the query that is searched for
  * @param {string} platform the platform the music should be played from
  */
-export function requestNewMusic(query, platform = localStorageGet('platform')) {
-  $.post(urls['musiq']['request-music'],
-      {
-        query: query,
-        playlist: playlistEnabled(),
-        platform: platform,
-      }).done(function(response) {
-    successToast(response.message, '"' + query + '"');
-    localStorageSet('vote-' + response.key, '+', 7);
-  }).fail(function(response) {
-    errorToast(response.responseText, '"' + query + '"');
-  });
-  infoToast('searching...', '"' + query + '"');
-  $('#music-input').val('').trigger('change');
-  disablePlaylistMode();
+export function requestNewMusic(
+  query: string,
+  platform: string | unknown = localStorageGet("platform"),
+) {
+  if (query.trim() === "") return;
+  requestMusic(null, query, platform);
 }
 
 /** Shows a modal with additional information for a song.
@@ -108,168 +122,200 @@ export function requestNewMusic(query, platform = localStorageGet('platform')) {
  * @param {string} duration the duration of the song
  * @param {string} url the external url that will be linked in the modal
  */
-function showTitleModal(element, duration, url) {
-  const contents = element.contents();
-  const modalText = $('#title-modal .modal-text');
-  modalText.empty();
+function showTitleModal(element: HTMLElement, duration: string, url: string) {
+  const contents = Array.from(element.childNodes);
+  const modalText = getElement("#title-modal .modal-text");
+  const modalContents = [];
   if (contents.length > 1) {
-    modalText.append($('<strong/>').text(contents.get(0).innerText));
+    const artist = document.createElement("strong");
+    artist.textContent = contents[0].textContent;
+    modalContents.push(artist);
     // cut the character that connects artist and title
-    modalText.append($('<span/>').text(contents.get(1).data.substring(3)));
+    const title = document.createElement("span");
+    title.textContent = (contents[1].textContent ?? "").substring(3);
+    modalContents.push(title);
   } else {
-    modalText.append($('<span/>').text(contents.get(0).data));
+    const title = document.createElement("span");
+    title.textContent = contents[0].textContent;
+    modalContents.push(title);
   }
-  modalText.append($('<span/>').text(duration));
-  $('#external-link').attr('href', url);
-  $('#title-modal').modal('show');
+  const songDuration = document.createElement("span");
+  songDuration.textContent = duration;
+  modalContents.push(songDuration);
+  modalText.replaceChildren(...modalContents);
+  getElement<HTMLAnchorElement>("#external-link").href = url;
+  Modal.getOrCreateInstance(getElement("#title-modal")).show();
 }
 
 /** Adds handlers for all buttons. */
 export function onReady() {
-  $('#playlist-mode').on('click tap', function(e) {
-    if ($(this).hasClass('icon-disabled')) {
-      $(this).removeClass('icon-disabled');
-      $(this).addClass('icon-enabled');
-      $('#request-radio').removeClass('icon-disabled');
-      $('#request-radio').addClass('icon-enabled');
-      $('#shuffle-all').removeClass('icon-disabled');
-      $('#shuffle-all').addClass('icon-enabled');
-      $('#remove-all').removeClass('icon-disabled');
-      $('#remove-all').addClass('icon-enabled');
-      warningToast('Use this power wisely');
+  getElement("#playlist-mode").addEventListener("click", function () {
+    if (this.classList.contains("icon-disabled")) {
+      this.classList.remove("icon-disabled");
+      this.classList.add("icon-enabled");
+      for (const selector of [
+        "#request-radio",
+        "#shuffle-all",
+        "#remove-all",
+      ]) {
+        const element = document.querySelector(selector);
+        element?.classList.remove("icon-disabled");
+        element?.classList.add("icon-enabled");
+      }
+      warningToast("Use this power wisely");
     } else {
       disablePlaylistMode();
     }
   });
   // the key of the song that was suggested via random suggest
-  let randomKey = null;
-  $('#random-suggestion').on('click tap', function() {
-    $.get(urls['musiq']['random-suggestion'], {
+  let randomKey = -1;
+  getElement("#random-suggestion").addEventListener("click", function () {
+    get(urls["musiq"]["random-suggestion"], {
       playlist: playlistEnabled(),
-    }).done(
-        function(response) {
-          $('#music-input').val(response.suggestion)
-              .trigger('change');
-          randomKey = response.key;
-          // morph search icon into go icon to indicate the absence of search
-          $('#request-archived-music').before($('#request-new-music'));
-          // wait until the change was applied, then initiate the animation
-          setTimeout(function() {
-            $('#request-button-container').addClass('morphed');
-          }, 50);
-        }).fail(function(response) {
-      errorToast(response.responseText);
-    });
+    })
+      .then(function (response) {
+        const input = getElement<HTMLInputElement>("#music-input");
+        input.value = response.suggestion;
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+        randomKey = response.key;
+        // morph search icon into go icon to indicate the absence of search
+        getElement("#request-archived-music").before(
+          getElement("#request-new-music"),
+        );
+        // wait until the change was applied, then initiate the animation
+        setTimeout(function () {
+          getElement("#request-button-container").classList.add("morphed");
+        }, 50);
+      })
+      .catch((error) => errorToast(error.message));
   });
 
   /** Morph the go icon into the search icon. */
   function showSearchIcon() {
     // change back to the search icon when the user focuses the input field
-    $('#request-new-music').before($('#request-archived-music'));
+    getElement("#request-new-music").before(
+      getElement("#request-archived-music"),
+    );
     // wait until the change was applied, then initiate the animation
-    setTimeout(function() {
-      $('#request-button-container').removeClass('morphed');
+    setTimeout(function () {
+      getElement("#request-button-container").classList.remove("morphed");
     }, 50);
   }
 
-  $('#request-new-music').on('click tap', function() {
-    requestNewMusic($('#music-input').val());
+  getElement("#request-new-music").addEventListener("click", function () {
+    requestNewMusic(getElement<HTMLInputElement>("#music-input").value);
   });
-  $('#request-archived-music').on('click tap', function() {
-    requestArchivedMusic(randomKey, $('#music-input').val());
+  getElement("#request-archived-music").addEventListener("click", function () {
+    requestArchivedMusic(
+      randomKey,
+      getElement<HTMLInputElement>("#music-input").value,
+    );
     showSearchIcon();
   });
-  $('#music-input').focus(function() {
-    showSearchIcon();
-    const el = $(this) as JQuery<HTMLInputElement>;
-    const contentLength = (el.val() as string).length;
-    el[0].setSelectionRange(contentLength, contentLength);
-  });
-  $('#clearbutton').on('click tap', function() {
+  getElement<HTMLInputElement>("#music-input").addEventListener(
+    "focus",
+    function () {
+      showSearchIcon();
+      const contentLength = this.value.length;
+      this.setSelectionRange(contentLength, contentLength);
+    },
+  );
+  getElement("#clearbutton").addEventListener("click", function () {
     // prevent scroll on focus, otherwise the page
     // "overscrolls" to the right afterwards.
-    $(this).prev('input')
-        .val('')
-        .trigger('change')[0]
-        .focus({preventScroll: true});
+    const input = this.previousElementSibling as HTMLInputElement;
+    input.value = "";
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+    input.focus({ preventScroll: true });
   });
-  $('#music-input').on('change input copy paste cut', function() {
-    const icon = $(this).next('i');
-    if (!(this as HTMLInputElement).value) {
-      icon.css('opacity', '0');
-    } else {
-      icon.css('opacity', '1');
-    }
-  });
-  $('#music-input').on('keydown', function(e) {
-    if (e.which === 13) {
-      if (randomKey == null) {
-        requestNewMusic($('#music-input').val());
+  const musicInput = getElement<HTMLInputElement>("#music-input");
+  for (const event of ["change", "input", "copy", "paste", "cut"]) {
+    musicInput.addEventListener(event, function (this: HTMLInputElement) {
+      const icon = this.nextElementSibling as HTMLElement;
+      if (!this.value) {
+        icon.style.opacity = "0";
       } else {
-        requestArchivedMusic(randomKey, $('#music-input').val());
+        icon.style.opacity = "1";
       }
+    });
+  }
+  musicInput.addEventListener("keydown", function (e) {
+    if (e.key === "Enter") {
+      requestArchivedMusic(randomKey, musicInput.value);
     } else {
       // another key was pressed -> the input changed,
       // clear the stored key from random suggestion
-      randomKey = null;
+      randomKey = -1;
     }
   });
 
   // info popup for the current song
-  $('#current-song-title').on('click tap', function() {
-    if (state.currentSong == null) {
+  getElement("#current-song-title").addEventListener("click", function () {
+    if (!state || state.currentSong == null) {
       return;
     }
     const url = state.currentSong.externalUrl;
     const duration = state.currentSong.durationFormatted;
-    showTitleModal($('#current-song-title'), duration, url);
+    showTitleModal(this, duration, url);
   });
 
-  $('#volume-slider').change(function() {
-    $.post(urls['musiq']['set-volume'], {
-      value: $(this).val(),
+  getElement<HTMLInputElement>("#volume-slider").addEventListener(
+    "change",
+    function () {
+      post(urls["musiq"]["set-volume"], {
+        value: this.value,
+      }).catch((error) => errorToast(error.message));
+    },
+  );
+  document
+    .querySelector("#shuffle-all")
+    ?.addEventListener("click", function () {
+      if (!playlistEnabled()) {
+        warningToast("Please enable playlists to use this");
+        return;
+      }
+      post(urls["musiq"]["shuffle-all"])
+        .then(function (response) {
+          successToast(response);
+        })
+        .catch((error) => errorToast(error.message));
+      disablePlaylistMode();
     });
-  });
-  $('#shuffle-all').on('click tap', function() {
+  document.querySelector("#remove-all")?.addEventListener("click", function () {
     if (!playlistEnabled()) {
-      warningToast('Please enable playlists to use this');
+      warningToast("Please enable playlists to use this");
       return;
     }
-    $.post(urls['musiq']['shuffle-all']).done(function(response) {
-      successToast(response);
-    }).fail(function(response) {
-      errorToast(response.responseText);
-    });
-    disablePlaylistMode();
-  });
-  $('#remove-all').on('click tap', function() {
-    if (!playlistEnabled()) {
-      warningToast('Please enable playlists to use this');
-      return;
-    }
-    $.post(urls['musiq']['remove-all']).done(function(response) {
-      successToast(response);
-    }).fail(function(response) {
-      errorToast(response.responseText);
-    });
+    post(urls["musiq"]["remove-all"])
+      .then(function (response) {
+        successToast(response);
+      })
+      .catch((error) => errorToast(error.message));
     disablePlaylistMode();
   });
 
   // info popups for songs with long text
-  $('#song-queue').on('click tap', '.queue-title', function() {
-    const index = $(this).closest('.queue-entry').parent().index();
-    const url = state.songQueue[index].externalUrl;
-    const duration = state.songQueue[index].durationFormatted;
-    showTitleModal($(this), duration, url);
+  getElement("#song-queue").addEventListener("click", function (e) {
+    const target = (e.target as Element).closest<HTMLElement>(".queue-title");
+    if (!target) return;
+    const row = target.closest(".queue-entry")?.parentElement;
+    if (!row?.parentElement || !state) return;
+    const index = Array.from(row.parentElement.children).indexOf(row);
+    const url = state.songQueue[index].externalUrl ?? "";
+    const duration = state.songQueue[index].durationFormatted ?? "";
+    showTitleModal(target, duration, url);
   });
   // close modals on click
-  $('#title-modal .modal-content').on('click tap', function() {
-    $('#title-modal').modal('hide');
-  });
+  getElement("#title-modal .modal-content").addEventListener(
+    "click",
+    function () {
+      Modal.getOrCreateInstance(getElement("#title-modal")).hide();
+    },
+  );
 }
 
-$(document).ready(() => {
-  if (!window.location.pathname.endsWith('musiq/')) {
+whenReady(() => {
+  if (!window.location.pathname.endsWith("musiq/")) {
     return;
   }
   onReady();

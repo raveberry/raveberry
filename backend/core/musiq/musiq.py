@@ -2,20 +2,16 @@
 
 from __future__ import annotations
 
-import ast
 import importlib
 import logging
-import os
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, cast
+from typing import TYPE_CHECKING, Any, cast
 
-from django.conf import settings as conf
 from django.core.handlers.wsgi import WSGIRequest
 from django.forms.models import model_to_dict
 from django.http import HttpResponseBadRequest
 from django.http.response import HttpResponse, JsonResponse
 from django.shortcuts import render
 from django.utils import timezone
-from django.views.decorators.csrf import csrf_exempt
 
 from core import base, redis, user_manager, util
 from core.models import CurrentSong, QueuedSong
@@ -34,43 +30,26 @@ if TYPE_CHECKING:
 
 
 def start() -> None:
-    """Initializes the required modules."""
-
     controller.start()
     playback.start()
 
 
-def get_alarm_metadata() -> "Metadata":
-    """Returns a metadata object for the alarm. The duration is dynamically determined."""
-    return {
-        "artist": "Raveberry",
-        "title": "ALARM!",
-        "duration": song_utils.get_metadata(
-            os.path.join(conf.BASE_DIR, "resources/sounds/alarm.m4a")
-        )["duration"],
-        "internal_url": "alarm",
-        "external_url": "https://raveberry.party/alarm",
-        "stream_url": None,
-        "cached": True,
-    }
-
-
-def enabled_platforms_by_priority() -> List[str]:
+def enabled_platforms_by_priority() -> list[str]:
     """Returns a list of all available platforms, ordered by priority."""
     # local music can only be searched explicitly by key and thus is last
     return [
         platform
-        for platform in ["spotify", "youtube", "soundcloud", "jamendo", "local"]
+        for platform in ["spotify", "youtube", "jamendo", "local"]
         if storage.get(cast(PlatformEnabled, f"{platform}_enabled"))
     ]
 
 
 def get_providers(
     query: str,
-    key: Optional[int] = None,
+    key: int | None = None,
     playlist: bool = False,
-    preferred_platform: Optional[str] = None,
-) -> List[MusicProvider]:
+    preferred_platform: str | None = None,
+) -> list[MusicProvider]:
     """Returns a list of all available providers for the given query, ordered by priority.
     If a preferred platform is given, that provider will be first."""
 
@@ -91,7 +70,7 @@ def get_providers(
             # delete the key so the archived song for the different platform is disregarded
             key = None
 
-    providers: List[MusicProvider] = []
+    providers: list[MusicProvider] = []
     for platform in enabled_platforms_by_priority():
         module = importlib.import_module(f"core.musiq.{platform}")
         if playlist:
@@ -113,7 +92,22 @@ def get_providers(
     return providers
 
 
-def try_providers(session_key: str, providers: List[MusicProvider]) -> MusicProvider:
+def get_responsible_provider(
+    request: WSGIRequest,
+    query: str,
+    key: int | None,
+    playlist: bool,
+    platform: str | None,
+) -> MusicProvider:
+    providers = get_providers(query, key, playlist, platform)
+
+    provider = try_providers(request.session.session_key or "", providers)
+    if provider.error:
+        raise ProviderError(provider.error)
+    return provider
+
+
+def try_providers(session_key: str, providers: list[MusicProvider]) -> MusicProvider:
     """Goes through every given provider and tries to request its music.
     Returns the first provider that was successful with an empty error.
     If unsuccessful, return the last provider."""
@@ -139,11 +133,8 @@ def try_providers(session_key: str, providers: List[MusicProvider]) -> MusicProv
     return provider
 
 
-# accessed by the discord bot
-@csrf_exempt
 @user_manager.tracked
 def request_music(request: WSGIRequest) -> HttpResponse:
-    """Endpoint to request music."""
     key_param = request.POST.get("key")
     query = request.POST.get("query")
     playlist = request.POST.get("playlist") == "true"
@@ -156,13 +147,9 @@ def request_music(request: WSGIRequest) -> HttpResponse:
         key = int(key_param)
 
     try:
-        providers = get_providers(query, key, playlist, platform)
+        provider = get_responsible_provider(request, query, key, playlist, platform)
     except ProviderError as error:
         return HttpResponseBadRequest(str(error))
-
-    provider = try_providers(request.session.session_key, providers)
-    if provider.error:
-        return HttpResponseBadRequest(provider.error)
 
     queue_key = None
     if not playlist:
@@ -175,20 +162,16 @@ def request_music(request: WSGIRequest) -> HttpResponse:
             return HttpResponseBadRequest("No placeholder was created")
         queue_key = queued_song.id
 
-        if storage.get("ip_checking"):
-            assert queue_key
-            user_manager.try_vote(user_manager.get_client_ip(request), queue_key, 1)
-
-        if storage.get("color_indication") != storage.Privileges.nobody:
-            user_manager.register_song(request, queue_key)
-            user_manager.register_vote(request, queue_key, 1)
+        try:
+            if not user_manager.try_vote(request, queue_key, 1, initial_vote=True):
+                return HttpResponseBadRequest("nice try")
+        except user_manager.UserUnidentifiable:
+            return HttpResponseBadRequest("could not check vote")
 
     return JsonResponse({"message": provider.ok_message, "key": queue_key})
 
 
-@user_manager.tracked
 def request_radio(request: WSGIRequest) -> HttpResponse:
-    """Endpoint to request radio for the current song."""
     try:
         current_song = CurrentSong.objects.get()
     except CurrentSong.DoesNotExist:
@@ -199,7 +182,6 @@ def request_radio(request: WSGIRequest) -> HttpResponse:
 
 @user_manager.tracked
 def index(request: WSGIRequest) -> HttpResponse:
-    """Renders the /musiq page."""
     from core import urls
 
     context = base.context(request)
@@ -207,10 +189,10 @@ def index(request: WSGIRequest) -> HttpResponse:
     context["additional_keywords"] = storage.get("additional_keywords")
     context["forbidden_keywords"] = storage.get("forbidden_keywords")
     context["client_streaming"] = storage.get("output") == "client"
-    context["show_stream"] = storage.get("output") in ["client", "icecast"] and (
+    context["show_stream"] = storage.get("output") in ["client"] and (
         not storage.get("privileged_stream") or context["controls_enabled"]
     )
-    for platform in ["youtube", "spotify", "soundcloud", "jamendo"]:
+    for platform in ["youtube", "spotify", "jamendo"]:
         if (
             storage.get("online_suggestions")
             and not storage.get("new_music_only")
@@ -225,36 +207,41 @@ def index(request: WSGIRequest) -> HttpResponse:
     return render(request, "musiq.html", context)
 
 
-def _add_color_indication(engagement, song_dict) -> None:
-    requested_by = None
-    votes = {}
-    if engagement is not None:
-        requested_by, votes = ast.literal_eval(engagement)
-    song_dict["requestedBy"] = user_manager.color_of(requested_by)
-    song_dict["requesterVote"] = votes.get(requested_by, 0)
+def _add_color_indication(song_dict) -> None:
+    try:
+        # current song
+        queue_key = song_dict["queueKey"]
+    except KeyError:
+        # queued songs
+        queue_key = song_dict["id"]
+    requester, requester_vote, other_votes = user_manager.get_song_votes(queue_key)
+
+    song_dict["requestedBy"] = redis.connection.get(f"color:{requester}")
+    song_dict["requesterVote"] = requester_vote
     song_dict["upvotes"] = []
     song_dict["downvotes"] = []
-    for session_key, amount in votes.items():
-        if session_key == requested_by:
-            continue
-        color = user_manager.color_of(session_key)
+    for user in other_votes:
+        color = redis.connection.get(f"color:{user}")
+
+        amount = int(other_votes[user])
         if amount > 0:
             song_dict["upvotes"].append(color)
-        else:
+        elif amount < 0:
             song_dict["downvotes"].append(color)
+        # don't show neutral votes
 
 
-def state_dict() -> Dict[str, Any]:
-    """Extends the base state with musiq-specific information and returns it."""
+def state_dict() -> dict[str, Any]:
     state = base.state_dict()
 
-    musiq_state: Dict[str, Any] = {}
+    musiq_state: dict[str, Any] = {}
 
     musiq_state["paused"] = storage.get("paused")
     musiq_state["shuffle"] = storage.get("shuffle")
     musiq_state["repeat"] = storage.get("repeat")
     musiq_state["autoplay"] = storage.get("autoplay")
     musiq_state["volume"] = storage.get("volume")
+    musiq_state["fraudPrevention"] = storage.get("fraud_prevention")
 
     try:
         current_song = CurrentSong.objects.get()
@@ -264,8 +251,7 @@ def state_dict() -> Dict[str, Any]:
             current_song_dict["duration"]
         )
         if storage.get("color_indication") != storage.Privileges.nobody:
-            engagement = redis.connection.get(f"engagement-{current_song.queue_key}")
-            _add_color_indication(engagement, current_song_dict)
+            _add_color_indication(current_song_dict)
         musiq_state["currentSong"] = current_song_dict
 
         paused = storage.get("paused")
@@ -298,8 +284,7 @@ def state_dict() -> Dict[str, Any]:
             song_dict["duration"]
         )
         if storage.get("color_indication"):
-            engagement = redis.connection.get(f"engagement-{song.id}")
-            _add_color_indication(engagement, song_dict)
+            _add_color_indication(song_dict)
         song_queue.append(song_dict)
         if song_dict["duration"] < 0:
             # skip duration of placeholders
@@ -308,35 +293,9 @@ def state_dict() -> Dict[str, Any]:
     musiq_state["totalTimeFormatted"] = song_utils.format_seconds(total_time)
     musiq_state["songQueue"] = song_queue
 
-    if state["alarm"]:
-        musiq_state["currentSong"] = {
-            "queueKey": -1,
-            "manuallyRequested": False,
-            "votes": 0,
-            "created": "",
-            # https://github.com/python/mypy/issues/4976
-            **util.camelize(cast(Dict[Any, Any], get_alarm_metadata())),
-        }
-        musiq_state["progress"] = 0
-        musiq_state["paused"] = False
-    elif redis.get("backup_playing"):
-        musiq_state["currentSong"] = {
-            "queueKey": -1,
-            "manuallyRequested": False,
-            "votes": 0,
-            "internalUrl": "backup_stream",
-            "externalUrl": storage.get("backup_stream"),
-            "artist": "",
-            "title": "Backup Stream",
-            "duration": 60 * 60 * 24,
-            "created": "",
-        }
-        musiq_state["paused"] = False
-
     state["musiq"] = musiq_state
     return state
 
 
 def update_state() -> None:
-    """Sends an update event to all connected clients."""
     send_state(state_dict())

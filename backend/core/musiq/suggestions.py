@@ -5,7 +5,8 @@ from __future__ import annotations
 
 import random
 import threading
-from typing import Any, Dict, Iterable, List, Mapping, TypedDict, Union, cast
+from typing import Any, TypedDict, cast
+from collections.abc import Iterable, Mapping
 
 from django.core.handlers.wsgi import WSGIRequest
 from django.db.models import F, Q
@@ -34,7 +35,7 @@ u_values_list = [
 class SuggestionResult(TypedDict, total=False):
     """Type that encapsulates a suggestion for a query."""
 
-    key: Union[int, str]
+    key: int | str
     value: str
     type: str
     counter: int  # optional, not in online suggestions
@@ -68,14 +69,13 @@ def random_suggestion(request: WSGIRequest) -> HttpResponse:
 
 
 def online_suggestions(request: WSGIRequest) -> JsonResponse:
-    """Returns online suggestions for a given query."""
     query = request.GET["term"]
     suggest_playlist = request.GET["playlist"] == "true"
 
     if storage.get("new_music_only"):
         return JsonResponse([], safe=False)
 
-    results: List[SuggestionResult] = []
+    results: list[SuggestionResult] = []
     if storage.get("online_suggestions") and redis.get("has_internet"):
         threads = []
         results_lock = threading.Lock()
@@ -112,19 +112,6 @@ def online_suggestions(request: WSGIRequest) -> JsonResponse:
                         }
                     )
 
-        def fetch_soundcloud() -> None:
-            from core.musiq.soundcloud import Soundcloud
-
-            soundcloud_suggestions = Soundcloud().get_search_suggestions(query)
-            soundcloud_suggestions = soundcloud_suggestions[
-                : storage.get("soundcloud_suggestions")
-            ]
-            with results_lock:
-                for suggestion in soundcloud_suggestions:
-                    results.append(
-                        {"key": -1, "value": suggestion, "type": "soundcloud-online"}
-                    )
-
         def fetch_jamendo() -> None:
             from core.musiq.jamendo import Jamendo
 
@@ -141,11 +128,10 @@ def online_suggestions(request: WSGIRequest) -> JsonResponse:
         suggestion_fetchers = {
             "youtube": fetch_youtube,
             "spotify": fetch_spotify,
-            "soundcloud": fetch_soundcloud,
             "jamendo": fetch_jamendo,
         }
 
-        for platform in ["youtube", "spotify", "soundcloud", "jamendo"]:
+        for platform in ["youtube", "spotify", "jamendo"]:
             if (
                 storage.get(cast(PlatformEnabled, f"{platform}_enabled"))
                 and storage.get(cast(PlatformSuggestions, f"{platform}_suggestions"))
@@ -161,8 +147,8 @@ def online_suggestions(request: WSGIRequest) -> JsonResponse:
     return JsonResponse(results, safe=False)
 
 
-def _offline_playlist_suggestions(query: str) -> List[SuggestionResult]:
-    results: List[SuggestionResult] = []
+def _offline_playlist_suggestions(query: str) -> list[SuggestionResult]:
+    results: list[SuggestionResult] = []
     terms = query.split()
     remaining_playlists = ArchivedPlaylist.objects.prefetch_related("queries")
     # exclude radios from suggestions
@@ -174,7 +160,7 @@ def _offline_playlist_suggestions(query: str) -> List[SuggestionResult]:
     # but massaging both QuerySets into a single Type would require asserts/casts,
     # which have little performance impact but should be avoided in this critical codepath
     playlist_results: Iterable[Mapping[str, Any]]
-    if settings.DEBUG:
+    if settings.SQLITE:
         matching_playlists = remaining_playlists
         for term in terms:
             matching_playlists = matching_playlists.filter(
@@ -221,14 +207,14 @@ def _offline_playlist_suggestions(query: str) -> List[SuggestionResult]:
                 continue
         else:
             # don't suggest songs if the respective platform is disabled
-            assert platform in ["youtube", "spotify", "soundcloud", "jamendo"]
+            assert platform in ["youtube", "spotify", "jamendo"]
             if not storage.get(cast(PlatformEnabled, f"{platform}_enabled")):
                 continue
         results.append(result_dict)
     return results
 
 
-def _postgres_song_results(query: str) -> List[Dict[str, Union[int, str, float]]]:
+def _postgres_song_results(query: str) -> list[dict[str, int | str | float]]:
     from django.contrib.postgres.search import TrigramWordSimilarity
 
     # Songs and queries that lead to the songs should both be searched.
@@ -335,11 +321,11 @@ def _postgres_song_results(query: str) -> List[Dict[str, Union[int, str, float]]
     return song_results
 
 
-def _offline_song_suggestions(query: str) -> List[SuggestionResult]:
-    results: List[SuggestionResult] = []
+def _offline_song_suggestions(query: str) -> list[SuggestionResult]:
+    results: list[SuggestionResult] = []
     terms = query.split()
     song_results: Iterable[Mapping[str, Any]]
-    if settings.DEBUG:
+    if settings.SQLITE:
         # Testing the whole table whether it contains any term is quite costly.
         # Used for sqlite3 which does not have a similarity function.
         matching_songs = ArchivedSong.objects.prefetch_related("queries")
@@ -384,6 +370,12 @@ def _offline_song_suggestions(query: str) -> List[SuggestionResult]:
 
     has_internet = redis.get("has_internet")
     for song in song_results:
+        assert isinstance(song["u_id"], int)
+        assert isinstance(song["u_url"], str)
+        assert isinstance(song["u_artist"], str)
+        assert isinstance(song["u_title"], str)
+        assert isinstance(song["u_duration"], float)
+        assert isinstance(song["u_counter"], int)
         if song_utils.is_forbidden(song["u_artist"]) or song_utils.is_forbidden(
             song["u_title"]
         ):
@@ -399,7 +391,7 @@ def _offline_song_suggestions(query: str) -> List[SuggestionResult]:
                 continue
         else:
             # don't suggest songs if the respective platform is disabled
-            assert platform in ["youtube", "spotify", "soundcloud", "jamendo"]
+            assert platform in ["youtube", "spotify", "jamendo"]
             if not storage.get(cast(PlatformEnabled, f"{platform}_enabled")):
                 continue
         result_dict: SuggestionResult = {
@@ -411,7 +403,7 @@ def _offline_song_suggestions(query: str) -> List[SuggestionResult]:
         }
         results.append(result_dict)
     # mark suggestions whose displayname is identical
-    seen_values: Dict[str, int] = {}
+    seen_values: dict[str, int] = {}
     for index, result in enumerate(results):
         if result["value"] in seen_values:
             result["confusable"] = True
@@ -421,7 +413,6 @@ def _offline_song_suggestions(query: str) -> List[SuggestionResult]:
 
 
 def offline_suggestions(request: WSGIRequest) -> JsonResponse:
-    """Returns offline suggestions for a given query."""
     query = request.GET["term"]
     suggest_playlist = request.GET["playlist"] == "true"
 

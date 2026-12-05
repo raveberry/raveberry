@@ -1,3 +1,5 @@
+"""Shared test case helpers for music-provider integration tests."""
+
 import json
 import os
 from threading import Thread
@@ -5,13 +7,15 @@ from threading import Thread
 from django.conf import settings as conf
 from django.urls import reverse
 
-from core.musiq import playback, mopidy_player
+from core.musiq import playback
 from core.settings import storage
 from tests import util
 from tests.raveberry_test import RaveberryTest
 
 
 class MusicTest(RaveberryTest):
+    """Provide playback-thread and local-library helpers for music tests."""
+
     def setUp(self):
         super().setUp()
 
@@ -25,13 +29,7 @@ class MusicTest(RaveberryTest):
         self.playback_thread = Thread(
             target=playback._loop  # pylint: disable=protected-access
         )
-        # TODO: there was (is?) an issue where skipping a test did not call tearDown,
-        # leaving this thread running.
         self.playback_thread.start()
-
-        # mute player for testing
-        self.player = mopidy_player.PLAYER
-        self.player.mixer.set_volume(0)
 
     def tearDown(self):
         # restore player state
@@ -78,7 +76,7 @@ class MusicTest(RaveberryTest):
         return current_song
 
     def _add_local_playlist(self):
-        for term in "other", "heroes":
+        for term in "other", "brahms":
             suggestion = json.loads(
                 self.client.get(
                     reverse("offline-suggestions"), {"term": term, "playlist": "true"}

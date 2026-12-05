@@ -2,7 +2,7 @@
 
 import os
 import re
-from typing import TYPE_CHECKING, Optional, TypedDict
+from typing import TYPE_CHECKING, TypedDict
 
 import mutagen.easymp4
 
@@ -19,9 +19,9 @@ class Metadata(TypedDict, total=False):
     artist: str
     title: str
     duration: float
-    internal_url: Optional[str]
-    external_url: Optional[str]
-    stream_url: Optional[str]
+    internal_url: str | None
+    external_url: str | None
+    stream_url: str | None
     cached: bool
 
 
@@ -44,8 +44,6 @@ def determine_url_type(url: str) -> str:
         return "youtube"
     if url.startswith("https://open.spotify.com/"):
         return "spotify"
-    if url.startswith("https://soundcloud.com/"):
-        return "soundcloud"
     if url.startswith("https://www.jamendo.com/"):
         return "jamendo"
     return "unknown"
@@ -64,7 +62,7 @@ def determine_playlist_type(archived_playlist: "ArchivedPlaylist") -> str:
     return determine_url_type(first_song_url)
 
 
-def format_seconds(seconds: int) -> str:
+def format_seconds(seconds: float) -> str:
     """Takes seconds and formats them as [hh:]mm:ss."""
 
     if seconds < 0:
@@ -81,7 +79,6 @@ def format_seconds(seconds: int) -> str:
 
 
 def displayname(artist: str, title: str) -> str:
-    """Formats the given artist and title as a presentable display name."""
     if artist == "":
         return title
     return artist + " – " + title
@@ -116,8 +113,6 @@ def get_metadata(path: str) -> "Metadata":
 
 def is_forbidden(string: str) -> bool:
     """Returns whether the given string should be filtered according to the forbidden keywords."""
-    # We can't access the variable in settings/basic.py
-    # since we are in a static context without a reference to bes
     keywords = storage.get("forbidden_keywords")
     words = re.split(r"[,\s]+", keywords.strip())
     # delete empty matches

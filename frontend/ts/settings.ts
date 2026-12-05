@@ -6,15 +6,15 @@ import {
   infoToast,
   successToast,
   errorToast,
-} from './base.js';
-import {kebabize} from './util.js';
-import 'jquery-ui/ui/widgets/autocomplete';
-import snarkdown from 'snarkdown';
+} from "./base.js";
+import { getElement, kebabize, post, whenReady } from "./util.js";
+import snarkdown from "snarkdown";
+import { Modal } from "bootstrap";
 
 /** Update the settings state.
  * @param {Object} state an object containing all state information */
-function updateState(state) {
-  if (!('settings' in state)) {
+function updateState(state: AppState) {
+  if (!state.settings) {
     // this state is not meant for a settings update
     return;
   }
@@ -23,82 +23,61 @@ function updateState(state) {
     // Almost all keys in the state dictionary have a corresponding html element
     // Iterate through all of the keys and update the respective element.
     // Keys with no corresponding element are updated afterwards.
-    if (!state.settings.hasOwnProperty(key)) {
-      continue;
-    }
     const value = state.settings[key];
-    const element = $('#' + kebabize(key));
-    if (element.is(':checkbox')) {
-      element.prop('checked', value);
-    } else if (element.is('input')) {
-      element.val(value);
-    } else if (element.is('select')) {
-      element.val(value);
-    } else if (element.is('div')) {
-      element.text(value);
-    } else if (element.is('span')) {
-      element.text(value);
+    const element = document.querySelector("#" + kebabize(key));
+    if (element instanceof HTMLInputElement && element.type == "checkbox") {
+      element.checked = Boolean(value);
+    } else if (
+      element instanceof HTMLInputElement ||
+      element instanceof HTMLSelectElement
+    ) {
+      element.value = String(value);
+    } else if (
+      element instanceof HTMLDivElement ||
+      element instanceof HTMLSpanElement
+    ) {
+      element.textContent = String(value);
     }
   }
 
-  $.each(state.settings.bluetoothDevices, function(index: number, device) {
-    if (device.address ==$('.bluetooth-device').eq(index)
-        .children().last().attr('id')) {
-      return true;
-    }
-    const li = $('<li/>')
-        .addClass('list-group-item')
-        .addClass('list-item')
-        .addClass('bluetooth-device');
-    $('<label/>')
-        .attr('for', 'bluetooth-device-' + index)
-        .text(device.name)
-        .appendTo(li);
-    $('<input/>')
-        .attr('type', 'radio')
-        .attr('name', 'bluetooth-device')
-        .attr('id', device.address)
-        .appendTo(li);
-    li.insertBefore($('#connect-bluetooth').parent());
-  });
+  const output = getElement<HTMLSelectElement>("#output");
+  const placeholderValue = "__placeholder__";
+  let option = Array.from(output.options).find(
+    (o) => o.value === placeholderValue,
+  );
+  if (!option) {
+    option = new Option(String(state.settings["output"]), placeholderValue);
+    output.add(option);
+  }
+  option.label = String(state.settings["output"]);
+  option.hidden = true;
+  output.value = option.value;
 
   // this field is not included in the generic values,
   // because the error is stored in the base state
   // and the settings state is not updated when the error changes
   if (state.playbackError) {
-    $('#player-status').text('error');
+    getElement("#player-status").textContent = "error";
   } else {
-    $('#player-status').text('seems fine');
+    getElement("#player-status").textContent = "seems fine";
   }
 
-  if (!state.settings.systemInstall) {
-    $('.install-only').addClass('is-disabled');
-    $('.install-only').attr('disabled-note',
-        'This feature is only available in a system install.');
+  if (localStorageGet("ignore-updates") === null) {
+    getElement("#update-information-policy option[value=yes]").setAttribute(
+      "selected",
+      "selected",
+    );
   } else {
-    for (const module of
-      ['hotspot', 'remote', 'youtube', 'spotify', 'soundcloud', 'jamendo']) {
-      if (!state.settings[module + 'Configured']) {
-        $('.' + module + '-functionality').addClass('is-disabled');
-        $('.' + module + '-functionality').attr('disabled-note',
-            'Please configure ' + module +
-            ' during installation to use this feature.');
-      }
-    }
-  }
-
-  if (localStorageGet('ignore-updates') === null) {
-    $('#update-information-policy option[value=yes]')
-        .attr('selected', 'selected');
-  } else {
-    $('#update-information-policy option[value=no]')
-        .attr('selected', 'selected');
+    getElement("#update-information-policy option[value=no]").setAttribute(
+      "selected",
+      "selected",
+    );
   }
 }
 
 /** Add input handlers. */
 export function onReady() {
-  if (!window.location.pathname.endsWith('settings/')) {
+  if (!window.location.pathname.endsWith("settings/")) {
     return;
   }
   registerSpecificState(updateState);
@@ -107,14 +86,18 @@ export function onReady() {
    * @param {string} url the endpoint for the post
    * @param {Object} data the data that is sent
    * @param {function=} onSuccess a function that is called on success. */
-  function post(url, data=undefined, onSuccess = () => {}) {
-    $.post(url, data).done(function(response) {
-      onSuccess();
-      successToast(response);
-    }).fail(function(response) {
-      errorToast(response.responseText);
-    });
-    infoToast('');
+  function postSetting(
+    url: string,
+    data: Record<string, unknown> = {},
+    onSuccess: () => void = () => undefined,
+  ) {
+    post(url, data)
+      .then((response) => {
+        onSuccess();
+        successToast(response);
+      })
+      .catch((error) => errorToast(error.message));
+    infoToast("");
   }
 
   /** Register a handler for the given element that posts data on click
@@ -122,78 +105,87 @@ export function onReady() {
    * @param {function=} prePost a function that is called before the request.
    *                           needs to return the data that is transferred.
    * @param {function=} onSuccess a function that is called on success. */
-  function registerPostOnClick(key, prePost = () => {
-    return {};
-  }, onSuccess = () => {}) {
-    $('#' + key).on('click tap', function() {
+  function registerPostOnClick(
+    key: string,
+    prePost: () => Record<string, string> = () => {
+      return {};
+    },
+    onSuccess: () => void = () => undefined,
+  ) {
+    getElement("#" + key).addEventListener("click", function () {
       const data = prePost();
-      post(urls['settings'][key], data, onSuccess);
+      postSetting(urls["settings"][key], data, onSuccess);
     });
   }
 
-  for (const key in urls['settings']) {
-    if (!urls['settings'].hasOwnProperty(key)) {
-      continue;
-    }
-    const url = urls['settings'][key];
+  for (const key in urls["settings"]) {
+    const url = urls["settings"][key];
 
     // all set-x urls post some data and show a toast with the result.
     // most of them are inputs or checkboxes with a simple 'value' field.
     // add this behavior to each of these elements
-    if (key.startsWith('set-')) {
-      const id = key.substr('set-'.length);
-      const element = $('#' + id);
-      if (element.is(':checkbox') || element.is('input')) {
-        element.change(function() {
+    if (key.startsWith("set-")) {
+      const id = key.substr("set-".length);
+      const element = document.getElementById(id);
+      if (element instanceof HTMLInputElement) {
+        element.addEventListener("change", function () {
           let data;
-          if (element.is(':checkbox')) {
-            data = {value: element.is(':checked')};
-          } else if (element.is('input')) {
-            data = {value: element.val()};
+          if (element.type == "checkbox") {
+            data = { value: element.checked };
+          } else {
+            data = { value: element.value };
           }
-          post(url, data);
+          postSetting(url, data);
         });
       }
     }
 
     // all enable-x and disable-x urls send an empty post.
-    // add this behaviour to each of the corresponding buttons
-    if (key.startsWith('enable-') || key.startsWith('disable-')) {
+    // add this behavior to each of the corresponding buttons
+    if (key.startsWith("enable-") || key.startsWith("disable-")) {
       registerPostOnClick(key);
     }
   }
 
-  $('#interactivity').on('change', function() {
-    post(urls['settings']['set-interactivity'],
-        {value: (<HTMLInputElement> this).value});
+  getElement("#interactivity").addEventListener("change", function () {
+    postSetting(urls["settings"]["set-interactivity"], {
+      value: (this as HTMLInputElement).value,
+    });
   });
 
-  $('#color-indication').on('change', function() {
-    post(urls['settings']['set-color-indication'],
-        {value: (<HTMLInputElement> this).value});
+  getElement("#color-indication").addEventListener("change", function () {
+    postSetting(urls["settings"]["set-color-indication"], {
+      value: (this as HTMLInputElement).value,
+    });
   });
 
-  registerPostOnClick('trigger-alarm');
+  getElement("#fraud-prevention").addEventListener("change", function () {
+    postSetting(urls["settings"]["set-fraud-prevention"], {
+      value: (this as HTMLInputElement).value,
+    });
+  });
 
-  registerPostOnClick('check-internet');
-  registerPostOnClick('update-user-count');
+  registerPostOnClick("check-internet");
+  registerPostOnClick("update-user-count");
 
   function update_authorize_url() {
-    const client_id = $('#spotify-device-client-id').val();
-    const redirect_uri = $('#spotify-redirect-uri').val();
+    const client_id = getElement<HTMLInputElement>("#spotify-client-id").value;
+    const redirect_uri = getElement<HTMLInputElement>(
+      "#spotify-redirect-uri",
+    ).value;
 
     if (!client_id || !redirect_uri) {
-      $('#spotify-authorize-url').empty();
-      $('#spotify-authorize-url').text("Fill out previous fields");
+      getElement("#spotify-authorize-url").textContent =
+        "Fill out previous fields";
       return;
     }
 
-    const parameters = {
-      "client_id": client_id,
-      "response_type": "code",
-      "redirect_uri": redirect_uri,
-      "scope": SPOTIFY_SCOPE,
-    }
+    const parameters: Record<string, string> = {
+      client_id: client_id,
+      response_type: "code",
+      redirect_uri: redirect_uri,
+      scope: SPOTIFY_SCOPE,
+    };
     let url = SPOTIFY_OAUTH_AUTHORIZE_URL + "?";
     let first = true;
     for (const key in parameters) {
@@ -205,305 +197,295 @@ export function onReady() {
       url += key + "=" + encodeURIComponent(parameters[key]);
     }
 
-    $('#spotify-authorize-url').empty();
-    $("<a>")
-        .attr("href",url)
-        .attr("target","_blank")
-        .attr("rel", "noopener")
-        .text("click me")
-        .appendTo($('#spotify-authorize-url'));
-
+    const link = document.createElement("a");
+    link.href = url;
+    link.target = "_blank";
+    link.rel = "noopener";
+    link.textContent = "click me";
+    getElement("#spotify-authorize-url").replaceChildren(link);
   }
-  $('#spotify-client-id').on("change", update_authorize_url);
-  $('#spotify-redirect-uri').on("change", update_authorize_url);
+  getElement("#spotify-client-id").addEventListener(
+    "change",
+    update_authorize_url,
+  );
+  getElement("#spotify-redirect-uri").addEventListener(
+    "change",
+    update_authorize_url,
+  );
   update_authorize_url();
 
-  registerPostOnClick('set-spotify-device-credentials', () => {
+  registerPostOnClick("set-spotify-credentials", () => {
     return {
-      client_id: $('#spotify-device-client-id').val(),
-      client_secret: $('#spotify-device-client-secret').val(),
-      redirect_uri: $('#spotify-redirect-uri').val(),
-      authorized_url: $('#spotify-authorized-url').val(),
+      client_id: getElement<HTMLInputElement>("#spotify-client-id").value,
+      client_secret: getElement<HTMLInputElement>("#spotify-client-secret")
+        .value,
+      redirect_uri: getElement<HTMLInputElement>("#spotify-redirect-uri").value,
+      authorized_url: getElement<HTMLInputElement>("#spotify-authorized-url")
+        .value,
     };
   });
 
-  registerPostOnClick('set-spotify-mopidy-credentials', () => {
+  registerPostOnClick("set-jamendo-credentials", () => {
     return {
-      username: $('#spotify-username').val(),
-      password: $('#spotify-password').val(),
-      client_id: $('#spotify-mopidy-client-id').val(),
-      client_secret: $('#spotify-mopidy-client-secret').val(),
+      client_id: getElement<HTMLInputElement>("#jamendo-client-id").value,
     };
   });
 
-  registerPostOnClick('set-soundcloud-credentials', () => {
-    return {
-      auth_token: $('#soundcloud-auth-token').val(),
-    };
-  });
-
-  registerPostOnClick('set-jamendo-credentials', () => {
-    return {
-      client_id: $('#jamendo-client-id').val(),
-    };
-  });
-
-  // Remove old devices when restarting scanning. Don't use registerPostOnClick,
-  // as the generic approach already assigns post functionality to this element.
-  $('#bluetooth-scanning').on('click tap', () => {
-    const checked = $('#bluetooth-scanning').is(':checked');
-    if (checked) {
-      $('.bluetooth-device').remove();
-    }
-  });
-
-  registerPostOnClick('connect-bluetooth', () => {
-    return {address: $('input[name=bluetooth-device]:checked').attr('id')};
-  });
-
-  registerPostOnClick('disconnect-bluetooth');
-
-  $('#output').on('focus', function() {
-    $.get(urls['settings']['list-outputs']).done(function(devices) {
-      $('#output').empty();
-      $.each(devices, function(index: number, device) {
-        $('<option>').attr('data-id', device.id).text(device.name).appendTo($('#output'));
+  getElement("#output").addEventListener("focus", function () {
+    fetch(urls["settings"]["list-outputs"])
+      .then((response) => {
+        if (!response.ok) {
+          throw new Error("Failed to list outputs: " + response.status);
+        }
+        return response.json();
+      })
+      .then((devices: { id: string; name: string }[]) => {
+        const output = getElement("#output");
+        output.replaceChildren(
+          ...devices.map((device) => {
+            const option = document.createElement("option");
+            option.dataset.id = device.id;
+            option.textContent = device.name;
+            return option;
+          }),
+        );
       });
+  });
+  getElement("#output").addEventListener("change", function () {
+    const selected = getElement<HTMLOptionElement>("#output option:checked");
+    postSetting(urls["settings"]["set-output"], { value: selected.dataset.id });
+  });
+
+  registerPostOnClick("delete-current-song");
+  registerPostOnClick("reconnect-player");
+
+  function attachDatalist(
+    input: HTMLInputElement,
+    datalist: HTMLDataListElement,
+    source: (term: string) => Promise<string[]>,
+  ) {
+    let requestId = 0;
+    input.addEventListener("input", () => {
+      const id = ++requestId;
+      const term = input.value;
+      datalist.replaceChildren();
+      source(term)
+        .then((values) => {
+          if (id != requestId || term != input.value) return;
+          datalist.replaceChildren(
+            ...values.map((value) => {
+              const option = document.createElement("option");
+              option.value = value;
+              return option;
+            }),
+          );
+        })
+        .catch((error) => {
+          console.error("Failed to load autocomplete suggestions", error);
+        });
     });
-  });
-  $('#output').on('change', function() {
-    const selected = $("#output option:selected");
-    post(urls['settings']['set-output'], {value: selected.data("id")});
-  });
+  }
 
-  registerPostOnClick('delete-current-song');
-  registerPostOnClick('restart-player');
-
-  $('#wifi-ssid').focus(function() {
-    $.get(urls['settings']['available-ssids']).done(function(ssids) {
-      const availableSsids = ssids;
-      $('#wifi-ssid').autocomplete({
-        source: availableSsids,
-        minLength: 0,
-      });
-      $('#wifi-ssid').autocomplete('search');
-    });
-  });
-
-  registerPostOnClick('connect-to-wifi', () => {
-    return {
-      ssid: $('#wifi-ssid').val(),
-      password: $('#wifi-password').val(),
-    };
-  }, () => {
-    $('#wifi-ssid').val('');
-    $('#wifi-password').val('');
-  });
-
-  $('#homewifi-ssid').focus(function() {
-    $.get(urls['settings']['stored-ssids']).done(function(ssids) {
-      const storedSsids = ssids;
-      $('#homewifi-ssid').autocomplete({
-        source: storedSsids,
-        minLength: 0,
-      });
-      $('#homewifi-ssid').autocomplete('search');
-    });
-  });
-
-  let keepSubdirsOpen = true;
-  $('#library-path').autocomplete({
-    source: function(request, response) {
-      $.get(urls['settings']['list-subdirectories'], {
-        'path': request.term,
-      }).done(function(subdirectories) {
-        const doneEntry = {
-          'value': 'done',
-        };
-        subdirectories.unshift(doneEntry);
-        response(subdirectories);
-      });
-    },
-    select: function(event, ui) {
-      if (ui.item.value == 'done') {
-        keepSubdirsOpen = false;
-        return false;
+  const libraryPath = getElement<HTMLInputElement>("#library-path");
+  const libraryPathOptions = getElement<HTMLDataListElement>(
+    "#library-path-options",
+  );
+  attachDatalist(libraryPath, libraryPathOptions, (path) => {
+    const url = new URL(
+      urls["settings"]["list-subdirectories"],
+      window.location.href,
+    );
+    url.searchParams.set("path", path);
+    return fetch(url.toString()).then((response) => {
+      if (!response.ok) {
+        throw new Error(
+          "Failed to list library subdirectories: " + response.status,
+        );
       }
-    },
-    close: function() {
-      if (keepSubdirsOpen) {
-        $('.ui-autocomplete').show();
-        $('#library-path').autocomplete('search');
-      }
-    },
+      return response.json() as Promise<string[]>;
+    });
   });
-  $('#library-path').on('click tap', function() {
-    keepSubdirsOpen = true;
-    $('#library-path').autocomplete('search');
-  });
-  registerPostOnClick('scan-library', () => {
+  registerPostOnClick("scan-library", () => {
     return {
-      library_path: $('#library-path').val(),
+      library_path: getElement<HTMLInputElement>("#library-path").value,
     };
   });
-  registerPostOnClick('create-playlists');
+  registerPostOnClick("create-playlists");
 
   const today = new Date();
   const yesterday = new Date();
   // https://stackoverflow.com/a/13052187
-  const toDateInputValue = function(date) {
+  const toDateInputValue = function (date: Date) {
     const local = new Date(date);
     local.setMinutes(date.getMinutes() - date.getTimezoneOffset());
     return local.toJSON().slice(0, 10);
   };
   yesterday.setDate(today.getDate() - 1);
-  $('#startdate').val(toDateInputValue(yesterday));
-  $('#starttime').val('12:00');
-  $('#enddate').val(toDateInputValue(today));
-  $('#endtime').val(today.toLocaleTimeString('en-GB', {
-    hour: 'numeric',
-    minute: 'numeric',
-  }));
-  $('#analyse').on('click tap', function() {
-    $.get(urls['settings']['analyse'], {
-      startdate: $('#startdate').val(),
-      starttime: $('#starttime').val(),
-      enddate: $('#enddate').val(),
-      endtime: $('#endtime').val(),
-    }).done(function(data) {
-      $('#songs-played').text(data['songsPlayed']);
-      $('#most-played-song').text(data['mostPlayedSong']);
-      $('#votes-cast').text(data['votesCast']);
-      $('#highest-voted-song').text(data['highestVotedSong']);
-      $('#most-active-device').text(data['mostActiveDevice']);
-      $('#request-activity').text(data['requestActivity']);
-      $('#playlist').text(data['playlist']);
-      successToast('');
-    }).fail(function(response) {
-      errorToast(response.responseText);
+  getElement<HTMLInputElement>("#startdate").value =
+    toDateInputValue(yesterday);
+  getElement<HTMLInputElement>("#starttime").value = "12:00";
+  getElement<HTMLInputElement>("#enddate").value = toDateInputValue(today);
+  getElement<HTMLInputElement>("#endtime").value = today.toLocaleTimeString(
+    "en-GB",
+    {
+      hour: "numeric",
+      minute: "numeric",
+    },
+  );
+  getElement("#analyse").addEventListener("click", function () {
+    const parameters = new URLSearchParams({
+      startdate: getElement<HTMLInputElement>("#startdate").value,
+      starttime: getElement<HTMLInputElement>("#starttime").value,
+      enddate: getElement<HTMLInputElement>("#enddate").value,
+      endtime: getElement<HTMLInputElement>("#endtime").value,
     });
+    fetch(urls["settings"]["analyse"] + "?" + parameters.toString())
+      .then(async (response) => {
+        if (!response.ok) throw new Error(await response.text());
+        return response.json();
+      })
+      .then((data) => {
+        getElement("#songs-played").textContent = data["songsPlayed"];
+        getElement("#most-played-song").textContent = data["mostPlayedSong"];
+        getElement("#votes-cast").textContent = data["votesCast"];
+        getElement("#highest-voted-song").textContent =
+          data["highestVotedSong"];
+        getElement("#most-active-device").textContent =
+          data["mostActiveDevice"];
+        getElement("#request-activity").textContent = data["requestActivity"];
+        getElement("#playlist").textContent = data["playlist"];
+        successToast("");
+      })
+      .catch((error) => errorToast(error.message));
   });
-  $('#copy-playlist').on('click tap', function() {
-    const temp = $('<textarea>');
-    $('body').append(temp);
-    temp.val($('#playlist').text()).select();
-    document.execCommand('copy');
+  getElement("#copy-playlist").addEventListener("click", function () {
+    const temp = document.createElement("textarea");
+    document.body.append(temp);
+    temp.value = getElement("#playlist").textContent;
+    temp.select();
+    document.execCommand("copy");
     temp.remove();
   });
-  registerPostOnClick('save-as-playlist', () => {
+  registerPostOnClick("save-as-playlist", () => {
     return {
-      startdate: $('#startdate').val(),
-      starttime: $('#starttime').val(),
-      enddate: $('#enddate').val(),
-      endtime: $('#endtime').val(),
-      name: $('#saved-playlist-name').val(),
+      startdate: getElement<HTMLInputElement>("#startdate").value,
+      starttime: getElement<HTMLInputElement>("#starttime").value,
+      enddate: getElement<HTMLInputElement>("#enddate").value,
+      endtime: getElement<HTMLInputElement>("#endtime").value,
+      name: getElement<HTMLInputElement>("#saved-playlist-name").value,
     };
   });
 
-  registerPostOnClick('restart-server');
-  registerPostOnClick('kill-workers');
-  registerPostOnClick('reboot-system');
-  registerPostOnClick('shutdown-system');
-
-  $('#get-latest-version').on('click tap', function() {
-    $.get(urls['settings']['get-latest-version']).done(function(response) {
-      $('#latest-version').text(response);
-    }).fail(function(response) {
-      errorToast(response.responseText);
-    });
+  getElement("#get-latest-version").addEventListener("click", function () {
+    fetch(urls["settings"]["get-latest-version"])
+      .then(async (response) => {
+        if (!response.ok) throw new Error(await response.text());
+        return response.text();
+      })
+      .then((version) => {
+        getElement("#latest-version").textContent = version;
+      })
+      .catch((error) => errorToast(error.message));
   });
-  $('#update-information-policy').on('change', function() {
-    if ((<HTMLInputElement> this).value == 'yes') {
-      localStorageRemove('ignore-updates');
-    } else {
-      localStorageSet('ignore-updates', '', 365);
-    }
+  getElement("#update-information-policy").addEventListener(
+    "change",
+    function () {
+      if ((this as HTMLInputElement).value == "yes") {
+        localStorageRemove("ignore-updates");
+      } else {
+        localStorageSet("ignore-updates", "", 365);
+      }
+    },
+  );
+  getElement("#open-changelog").addEventListener("click", function () {
+    fetch(urls["settings"]["get-changelog"])
+      .then(async (response) => {
+        if (!response.ok) throw new Error(await response.text());
+        return response.text();
+      })
+      .then((response) => {
+        getElement("#changelog").innerHTML = snarkdown(response);
+      })
+      .catch((error) => errorToast(error.message));
+    Modal.getOrCreateInstance(getElement("#changelog-modal")).show();
   });
-  $('#open-changelog').on('click tap', function() {
-    $.get(urls['settings']['get-changelog']).done(function(response) {
-      $('#changelog').html(snarkdown(response));
-    }).fail(function(response) {
-      errorToast(response.responseText);
-    });
-    $('#changelog-modal').modal('show');
+  getElement("#changelog-ok").addEventListener("click", function () {
+    Modal.getOrCreateInstance(getElement("#changelog-modal")).hide();
   });
-  $('#changelog-ok').on('click tap', function() {
-    $('#changelog-modal').modal('hide');
-  });
-  $('#open-upgrade-dialog').on('click tap', function() {
-    $.get(urls['settings']['get-upgrade-config']).done(function(response) {
-      $('#upgrade-config').text(response);
-    }).fail(function(response) {
-      errorToast(response.responseText);
-    });
-    $('#upgrade-modal').modal('show');
-  });
-  $('#confirm-upgrade').on('click tap', function() {
-    $('#upgrade-modal').modal('hide');
-    post(urls['settings']['upgrade-raveberry']);
-  });
-
-  const collapseAnimationOptions = {
-    // slideToggle
-    height: 'toggle',
-    marginTop: 'toggle',
-    marginBottom: 'toggle',
-    paddingTop: 'toggle',
-    paddingBottom: 'toggle',
-    // fadeToggle
-    opacity: 'toggle',
-  };
 
   // show basic settings by default
-  if (localStorageGet('Basic Settings:collapsed') === null) {
-    localStorageSet('Basic Settings:collapsed', false);
+  if (localStorageGet("Basic Settings:collapsed") === null) {
+    localStorageSet("Basic Settings:collapsed", false);
   }
 
-  $('.list-header').each((_, li) => {
-    const storageKey = $(li).children('span').text() + ':collapsed';
-    if (localStorageGet(storageKey) === false) {
-      $(li).siblings('.list-item').animate(collapseAnimationOptions, 'fast');
-      // explicitly set display: flex, otherwise the layout is broken.
-      $(li).siblings('.list-item').css('display', 'flex');
-      $(li).children('.settings-collapser').toggleClass('collapsed');
+  document.querySelectorAll(".list-header").forEach((li) => {
+    const storageKey = getElement("span", li).textContent + ":collapsed";
+    const show = localStorageGet(storageKey) === false;
+    const rows = li.parentElement
+      ? Array.from(li.parentElement.children).filter(
+          (child) => child !== li && child.matches(".list-item"),
+        )
+      : [];
+    rows.forEach((row) => row.classList.add("collapse"));
+    if (show) {
+      rows.forEach((row) => row.classList.add("show"));
+      getElement(".settings-collapser", li).classList.toggle("collapsed");
     }
   });
 
-  $('.list-header').on('click tap', function() {
-    $(this).siblings('.list-item').animate(collapseAnimationOptions, 'fast');
-    $(this).siblings('.list-item').css('display', 'flex');
-    $(this).children('.settings-collapser').toggleClass('collapsed');
+  document.querySelectorAll(".list-header").forEach((header) => {
+    const rows = header.parentElement
+      ? Array.from(header.parentElement.children).filter(
+          (child) => child !== header && child.matches(".list-item"),
+        )
+      : [];
 
-    const storageKey = $(this).children('span').text() + ':collapsed';
-    localStorageSet(storageKey,
-        $(this).children('.settings-collapser').hasClass('collapsed'));
+    header.addEventListener("click", () => {
+      const collapser = getElement(".settings-collapser", header);
+      const collapsed = collapser.classList.toggle("collapsed");
+      rows.forEach((row) => row.classList.toggle("show", !collapsed));
+
+      const storageKey = getElement("span", header).textContent + ":collapsed";
+      localStorageSet(storageKey, collapsed);
+    });
   });
 
   const fragment = window.location.hash.substr(1);
-  if (fragment == 'show-changelog') {
-    $('#about').siblings('.list-item')
-        .animate(collapseAnimationOptions, 'fast');
-    $('#about').siblings('.list-item').css('display', 'flex');
-    $('#about').children('.settings-collapser').toggleClass('collapsed');
-    $('#update-banner').remove();
-    $.get(urls['settings']['get-changelog']).done(function(response) {
-      $('#changelog').html(snarkdown(response));
-      $.each(response.split('\n'), (_, line) => {
-        const tokens = line.split(/\s+/);
-        if (tokens[0] == '##') {
-          const version = tokens[1];
-          $('#latest-version').text(version);
-          return false;
+  if (fragment == "show-changelog") {
+    const about = getElement("#about");
+    if (about.parentElement) {
+      Array.from(about.parentElement.children)
+        .filter((child) => child !== about && child.matches(".list-item"))
+        .forEach((child) => child.classList.add("show"));
+    }
+    getElement(".settings-collapser", about).classList.remove("collapsed");
+    getElement("#update-banner").remove();
+    fetch(urls["settings"]["get-changelog"])
+      .then(async (response) => {
+        if (!response.ok) throw new Error(await response.text());
+        return response.text();
+      })
+      .then((response) => {
+        getElement("#changelog").innerHTML = snarkdown(response);
+        for (const line of response.split("\n")) {
+          const tokens = line.split(/\s+/);
+          if (tokens[0] == "##") {
+            const version = tokens[1];
+            getElement("#latest-version").textContent = version;
+            break;
+          }
         }
-      });
-    });
+      })
+      .catch((error) => errorToast(error.message));
     const scrollDuration = 1000;
-    $('html, body').animate({scrollTop: $('#about').offset().top},
-        scrollDuration);
-    setTimeout(function() {
-      $('#changelog-modal').modal('show');
+    window.scrollTo({
+      top: about.getBoundingClientRect().top + window.scrollY,
+      behavior: "smooth",
+    });
+    setTimeout(function () {
+      Modal.getOrCreateInstance(getElement("#changelog-modal")).show();
     }, scrollDuration);
   }
 }
 
-$(document).ready(onReady);
+whenReady(onReady);

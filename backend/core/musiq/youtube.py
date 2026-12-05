@@ -1,21 +1,22 @@
 """This module contains all Youtube related code."""
+
 # We need to access yt-dlp's internal methods for some features
 # pylint: disable=protected-access
 
 from __future__ import annotations
 
-import errno
 import logging
 import os
 import pickle
-import subprocess
 import urllib.parse
 from contextlib import contextmanager
-from typing import Any, Dict, Iterator, List, Optional, cast
+from typing import Any, cast
+from collections.abc import Iterator, Mapping
 from urllib.parse import parse_qs, urlparse
 
 import requests
 import yt_dlp
+import yt_dlp.utils.networking
 import ytmusicapi
 from django.conf import settings
 from django.http.response import HttpResponse
@@ -33,7 +34,7 @@ def youtube_session() -> Iterator[requests.Session]:
     cookies_path = os.path.join(settings.BASE_DIR, "config/youtube_cookies.pickle")
     session = requests.session()
     # Have yt-dlp deal with consent cookies etc to setup a valid session
-    extractor = yt_dlp.extractor.youtube.YoutubeIE()
+    extractor = yt_dlp.extractor.youtube.YoutubeIE()  # type: ignore[attr-defined]
     extractor._downloader = yt_dlp.YoutubeDL()
     extractor.initialize()
     session.cookies.update(extractor._downloader.cookiejar)
@@ -45,7 +46,7 @@ def youtube_session() -> Iterator[requests.Session]:
     except FileNotFoundError:
         pass
 
-    headers = {"User-Agent": yt_dlp.utils.random_user_agent()}
+    headers = {"User-Agent": yt_dlp.utils.networking.random_user_agent()}
     session.headers.update(headers)
     yield session
 
@@ -56,20 +57,23 @@ def youtube_session() -> Iterator[requests.Session]:
 class YoutubeDLLogger:
     """This logger class is used to log process of yt-dlp downloads."""
 
-    @classmethod
-    def debug(cls, msg: str) -> None:
-        """This method is called if yt-dlp does debug level logging."""
-        logging.debug(msg)
+    def debug(self, message: str) -> None:
+        logging.debug(message)
 
-    @classmethod
-    def warning(cls, msg: str) -> None:
-        """This method is called if yt-dlp does warning level logging."""
-        logging.debug(msg)
+    def info(self, message: str) -> None:
+        logging.info(message)
 
-    @classmethod
-    def error(cls, msg: str) -> None:
-        """This method is called if yt-dlp does error level logging."""
-        logging.error(msg)
+    def warning(self, message: str, **_kwargs) -> None:
+        logging.warning(message)
+
+    def error(self, message: str) -> None:
+        logging.error(message)
+
+    def stdout(self, message: str) -> None:
+        logging.info(message)
+
+    def stderr(self, message: str) -> None:
+        logging.error(message)
 
 
 class Youtube:
@@ -78,14 +82,14 @@ class Youtube:
     used_info_dict_keys = {"id", "filesize", "url", "_type", "title", "entries"}
 
     @staticmethod
-    def get_ydl_opts() -> Dict[str, Any]:
+    def get_ydl_opts() -> yt_dlp._YoutubeDLOptions:
         """This method returns a dictionary containing sensible defaults for yt-dlp options.
         It is roughly equivalent to the following command:
         yt-dlp --format bestaudio[ext=m4a]/best[ext=m4a] --output '%(id)s.%(ext)s' \
             --no-playlist --no-cache-dir --write-thumbnail --default-search auto \
             --add-metadata --embed-thumbnail
         """
-        postprocessors = [
+        postprocessors: list[Mapping[str, Any]] = [
             {"key": "FFmpegMetadata"},
             {
                 "key": "EmbedThumbnail",
@@ -97,8 +101,7 @@ class Youtube:
             "format": "bestaudio[ext=m4a]/best[ext=m4a]",
             "outtmpl": os.path.join(settings.SONGS_CACHE_DIR, "%(id)s.%(ext)s"),
             "noplaylist": True,
-            "cachedir": False,
-            "no_color": True,
+            "color": {"stdout": "no_color", "stderr": "no_color"},
             "writethumbnail": True,
             "default_search": "auto",
             "postprocessors": postprocessors,
@@ -106,23 +109,14 @@ class Youtube:
         }
 
     @staticmethod
-    def get_search_suggestions(query: str) -> List[str]:
-        """Returns a list of suggestions for the given query from Youtube."""
-        with youtube_session() as session:
-            params = {
-                "client": "youtube",
-                "q": query[:100],  # queries longer than 100 characters are not accepted
-                "xhr": "t",  # this makes the response be a json file
-            }
-            response = session.get(
-                "https://clients1.google.com/complete/search", params=params
-            )
+    def get_search_suggestions(query: str) -> list[str]:
         suggestions = ytmusicapi.YTMusic().get_search_suggestions(query)
         try:
             if suggestions[0] == query:
                 suggestions = suggestions[1:]
         except IndexError:
             return []
+        suggestions = cast(list[str], suggestions)
         return suggestions
 
 
@@ -133,10 +127,10 @@ class YoutubeSongProvider(SongProvider, Youtube):
     def get_id_from_external_url(url: str) -> str:
         return parse_qs(urlparse(url).query)["v"][0]
 
-    def __init__(self, query: Optional[str], key: Optional[int]) -> None:
+    def __init__(self, query: str | None, key: int | None) -> None:
         self.type = "youtube"
         super().__init__(query, key)
-        self.info_dict: Dict[str, Any] = {}
+        self.info_dict: dict[str, Any] = {}
 
     def check_cached(self) -> bool:
         if not self.id:
@@ -148,16 +142,18 @@ class YoutubeSongProvider(SongProvider, Youtube):
         return os.path.isfile(self.get_path())
 
     def check_available(self) -> bool:
-        info_dict = None
+        info_dict: dict[str, Any] | None = None
 
-        def extract_info(id):
+        def extract_info(song_id: str) -> bool:
             nonlocal info_dict
             try:
                 with yt_dlp.YoutubeDL(Youtube.get_ydl_opts()) as ydl:
-                    info_dict = ydl.extract_info(id, download=False)
+                    info_dict = cast(
+                        dict[str, Any], ydl.extract_info(song_id, download=False)
+                    )
                     return True
             except (yt_dlp.utils.ExtractorError, yt_dlp.utils.DownloadError) as error:
-                logging.warning("error during availability check for %s:", id)
+                logging.warning("error during availability check for %s:", song_id)
                 logging.warning(error)
             return False
 
@@ -166,6 +162,7 @@ class YoutubeSongProvider(SongProvider, Youtube):
             extract_info(self.id)
         else:
             # do not filter to only receive "song" results, because we would skip the top result
+            assert self.query is not None
             results = ytmusicapi.YTMusic().search(self.query)
             for result in results:
                 if result["resultType"] not in ("video", "song"):
@@ -179,9 +176,9 @@ class YoutubeSongProvider(SongProvider, Youtube):
             self.error = "No songs found"
             return False
 
-        self.id = info_dict["id"]
+        self.id = info_dict.get("id")
 
-        return self.check_not_too_large(info_dict["filesize"])
+        return self.check_not_too_large(info_dict.get("filesize"))
 
     def _download(self) -> bool:
         download_error = None
@@ -198,19 +195,6 @@ class YoutubeSongProvider(SongProvider, Youtube):
                 os.remove(thumbnail)
             except FileNotFoundError:
                 logging.info("tried to delete %s but does not exist", thumbnail)
-
-            try:
-                # tag the file with replaygain to perform volume normalization
-                subprocess.call(
-                    ["rganalysis", location],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                )
-            except OSError as error:
-                if error.errno == errno.ENOENT:
-                    pass  # the rganalysis package was not found. Skip normalization
-                else:
-                    raise
 
         except yt_dlp.utils.DownloadError as error:
             download_error = error
@@ -230,12 +214,11 @@ class YoutubeSongProvider(SongProvider, Youtube):
         return self._download()
 
     def get_path(self) -> str:
-        """Return the path in the local filesystem to the cached sound file of this song."""
         if not self.id:
             raise ValueError()
         return song_utils.get_path(self.id + ".m4a")
 
-    def get_internal_url(self) -> str:
+    def _get_internal_url(self) -> str:
         return "file://" + urllib.parse.quote(self.get_path())
 
     def get_external_url(self) -> str:
@@ -248,9 +231,12 @@ class YoutubeSongProvider(SongProvider, Youtube):
         return True
 
     def get_suggestion(self) -> str:
+        assert self.id
         result = ytmusicapi.YTMusic().get_watch_playlist(self.id, limit=2)
+        tracks = result["tracks"]
         # the first entry usually is the song itself -> use the second one
-        suggested_id = result["tracks"][1]["videoId"]
+        assert isinstance(tracks, list)
+        suggested_id = tracks[1]["videoId"]
         return "https://www.youtube.com/watch?v=" + suggested_id
 
     def request_radio(self, session_key: str) -> HttpResponse:
@@ -263,9 +249,11 @@ class YoutubeSongProvider(SongProvider, Youtube):
         radio_id = result["playlistId"]
 
         provider = YoutubePlaylistProvider("", None)
+        assert isinstance(radio_id, str)
         provider.id = radio_id
         provider.title = radio_id
-        for entry in result["tracks"]:
+        for entry in result["tracks"] or []:
+            assert not isinstance(entry, str)
             provider.urls.append("https://www.youtube.com/watch?v=" + entry["videoId"])
         provider.request("", archive=False, manually_requested=False)
         return HttpResponse("queueing radio (might take some time)")
@@ -275,14 +263,14 @@ class YoutubePlaylistProvider(PlaylistProvider, Youtube):
     """This class handles Youtube Playlists."""
 
     @staticmethod
-    def get_id_from_external_url(url: str) -> Optional[str]:
+    def get_id_from_external_url(url: str) -> str | None:
         try:
             list_id = parse_qs(urlparse(url).query)["list"][0]
         except KeyError:
             return None
         return list_id
 
-    def __init__(self, query: Optional[str], key: Optional[int]) -> None:
+    def __init__(self, query: str | None, key: int | None) -> None:
         self.type = "youtube"
         super().__init__(query, key)
 
@@ -291,7 +279,8 @@ class YoutubePlaylistProvider(PlaylistProvider, Youtube):
             raise ValueError()
         return self.id.startswith("RD")
 
-    def search_id(self) -> Optional[str]:
+    def search_id(self) -> str | None:
+        assert self.query is not None
         results = ytmusicapi.YTMusic().search(self.query)
 
         for result in results:
@@ -306,6 +295,7 @@ class YoutubePlaylistProvider(PlaylistProvider, Youtube):
             # remove the preceding "VL" from the playlist id
             list_id = result["browseId"][2:]
             return list_id
+        return None
 
     def fetch_metadata(self) -> bool:
         assert self.id
@@ -314,11 +304,7 @@ class YoutubePlaylistProvider(PlaylistProvider, Youtube):
         if self.title and self.urls:
             return True
 
-        try:
-            result = ytmusicapi.YTMusic().get_playlist(self.id)
-        except Exception as e:
-            # query was not a playlist url -> search for the query
-            assert False
+        result = ytmusicapi.YTMusic().get_playlist(self.id)
 
         assert self.id == result["id"]
         self.title = result["title"]

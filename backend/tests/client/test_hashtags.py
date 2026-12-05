@@ -1,3 +1,5 @@
+"""Tests for hashtag submission and display."""
+
 from bs4 import BeautifulSoup
 from django.urls import reverse
 
@@ -6,6 +8,8 @@ from tests.raveberry_test import RaveberryTest
 
 
 class HashtagTests(RaveberryTest):
+    """Verify hashtag input handling and rendering."""
+
     def test_empty(self) -> None:
         self.assertFalse(Tag.objects.exists())
 
@@ -13,6 +17,7 @@ class HashtagTests(RaveberryTest):
         html = self.client.get(reverse("musiq")).content
         soup = BeautifulSoup(html, "html.parser")
         hashtag = soup.find("span", id="hashtag-text")
+        assert hashtag is not None
         return hashtag.text
 
     def test_hashtag(self) -> None:

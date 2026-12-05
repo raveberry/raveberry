@@ -5,7 +5,6 @@ from __future__ import annotations
 import logging
 import os
 import time
-from typing import Tuple, List
 
 from django.conf import settings as conf
 from django.core.handlers.wsgi import WSGIRequest
@@ -89,7 +88,7 @@ def _count_files(library_path: str) -> int:
     return filecount
 
 
-def _scan_files(library_path: str, filecount: int) -> Tuple[int, int]:
+def _scan_files(library_path: str, filecount: int) -> tuple[int, int]:
     last_update = time.time()
     files_scanned = 0
     files_added = 0
@@ -176,7 +175,7 @@ def _create_playlists() -> None:
     files_processed = 0
     files_added = 0
 
-    def _scan_folder(dirpath: str) -> List[str]:
+    def _scan_folder(dirpath: str) -> list[str]:
         nonlocal last_update, files_processed, files_added
         now = time.time()
         if now - last_update > UPDATE_FREQUENCY:

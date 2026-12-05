@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from typing import Optional
-
 from core.musiq import musiq, playback
 from core.settings import storage
 from core.tasks import app
@@ -22,14 +20,14 @@ class MusicProvider:
     """The base class for all music providers.
     Provides abstract function declarations."""
 
-    def __init__(self, query: Optional[str], key: Optional[int]) -> None:
+    def __init__(self, query: str | None, key: int | None) -> None:
         self.query = query
         self.key = key
         if not hasattr(self, "type"):
             # the type should already have been set by the base class
             self.type = "unknown"
             assert False
-        self.id: Optional[str] = None
+        self.id: str | None = None
         self.ok_message = "ok"
         self.error = "error"
 

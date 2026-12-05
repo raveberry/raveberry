@@ -23,10 +23,10 @@ server {
 		application/rss+xml
 		image/svg+xml/javascript;
 
-	proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-	proxy_set_header Host $http_host;
-	proxy_set_header X-Real-IP $remote_addr;
-	proxy_redirect off;
+	proxy_set_header Host               $host;
+	proxy_set_header X-Real-IP          $http_x_real_ip;
+	proxy_set_header X-Forwarded-For    $proxy_add_x_forwarded_for;
+	proxy_set_header X-Forwarded-Proto  $http_x_forwarded_proto;
 
 	location / {
 			proxy_pass http://daphne;
@@ -34,24 +34,21 @@ server {
 
 	location /state/ {
 			proxy_pass http://daphne;
+
 			proxy_http_version 1.1;
-			proxy_read_timeout 86400;
+			proxy_read_timeout 1d;
 			proxy_set_header Upgrade $http_upgrade;
 			proxy_set_header Connection "upgrade";
-			proxy_set_header X-Forwarded-Host $server_name;
+
 	}
 
 	location /static {
 		alias "/usr/share/nginx/static";
 	}
 
-	location /stream {
-		# use Docker's DNS to resolve the icecast host
-		# if not available this doesn't keep nginx from booting
-		# https://stackoverflow.com/questions/32845674/setup-nginx-not-to-crash-if-host-in-upstream-is-not-found
-		resolver 127.0.0.11 valid=30s;
-		set $upstream_icecast ${ICECAST_HOST};
-		proxy_pass http://$upstream_icecast:${ICECAST_PORT};
+	location = /robots.txt {
+		default_type text/plain;
+		return 200 "User-agent: *\nDisallow: /\n";
 	}
 
 }

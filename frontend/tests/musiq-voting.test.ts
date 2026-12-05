@@ -1,6 +1,7 @@
 import * as buttonsVoting from '@src/musiq/buttons-voting';
 import * as update from '@src/musiq/update';
 import * as util from './util';
+import '@testing-library/jest-dom';
 
 beforeAll(() => {
   util.renderTemplate('musiq.html', {'voting-system': true});
@@ -12,20 +13,29 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  jest.restoreAllMocks();
   localStorage.clear();
 });
 
 test.each(['.vote-up', '.vote-down'])
-('voting frequency', (buttonClass) => {
+('voting frequency shows a timeout bar after the limit', (buttonClass) => {
   buttonsVoting.onReady();
+  const button = document.querySelector<HTMLElement>(
+      '#current-song-card ' + buttonClass);
 
   for (let i = 0; i < 10; i++) {
-    $('#current-song-card ' + buttonClass).click();
+    button!.click();
   }
-  expect($('#warning-toast')[0]).not.toBeVisible();
-  for (let i = 0; i < 100; i++) {
-    $('#current-song-card ' + buttonClass).click();
-  }
-  expect($('#warning-toast')[0]).toBeVisible();
-});
+  expect(document.querySelector('#warning-toast')!
+      .classList.contains('showing')).toBe(false);
+  expect(getComputedStyle(document.querySelector('#vote-timeout')!).display)
+      .toBe('none');
 
+  button!.click();
+  expect(document.querySelector('#warning-toast')!
+      .classList.contains('showing')).toBe(true);
+  expect(document.querySelector<HTMLElement>('#vote-timeout')!.style.display)
+      .toBe('flex');
+  expect(document.querySelector<HTMLElement>(
+      '#vote-timeout-bar')!.style.transition).toContain('width');
+});

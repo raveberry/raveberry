@@ -8,6 +8,11 @@
 		'{{ path.name }}': '/ajax/settings/{{ path.pattern }}',
 	{% endfor %}
 	};
+	const FRAUD_PREVENTIONS = {
+	{% for name, description in fraud_preventions.items %}
+	  {{name}}: "{{description}}",
+	{% endfor %}
+	};
 	const SPOTIFY_SCOPE = '{{ spotify_scope }}';
 	const SPOTIFY_OAUTH_AUTHORIZE_URL = '{{ spotify_oauth_authorize_url }}';
 {% endblock %}
@@ -21,7 +26,7 @@
 		</li>
 		<li class="list-group-item list-item">
 			<span class="description">Interactivity (how much normal users can influence the queue)</span>
-			<select class="form-control" id="interactivity">
+			<select class="form-select" id="interactivity">
 				{% for name,description in interactivities.items %}
 				<option data-name="{{name}}">{{ description }}</option>
 				{% endfor %}
@@ -29,22 +34,40 @@
 		</li>
 		<li class="list-group-item list-item">
 			<span class="description">Voting behavior is visible to</span>
-			<select class="form-control" id="color-indication">
+			<select class="form-select" id="color-indication">
 				{% for name,description in privileges.items %}
 					<option data-name="{{name}}">{{ description }}</option>
 				{% endfor %}
 			</select>
 		</li>
 		<li class="list-group-item list-item">
-			<span class="description">IP vote checking</span>
-			<input type="checkbox" id="ip-checking">
+			<span class="description">Active sessions / IPs / fingerprints </span>
+			<span id="full-user-count">? / ? / ?</span>
+		</li>
+		<li class="list-group-item list-item">
+			<span class="description">Update user count</span>
+			<div>
+				<i class="fas fa-sync" id="update-user-count"></i>
+			</div>
+		</li>
+		<li class="list-group-item list-item">
+			<span class="description">IP-based fraud detection</span>
+			<input type="checkbox" id="fraud-detection">
+		</li>
+		<li class="list-group-item list-item">
+			<span class="description">Fraud prevention method</span>
+			<select class="form-select" id="fraud-prevention">
+				{% for name,description in fraud_preventions.items %}
+					<option data-name="{{name}}">{{ description }}</option>
+				{% endfor %}
+			</select>
 		</li>
 		<li class="list-group-item list-item">
 			<span class="description">Downvotes to kick</span>
 			<input id="downvotes-to-kick"/>
 		</li>
 		<li class="list-group-item list-item">
-			<span class="description">Logging</span>
+			<span class="description">Session-based logging of requested songs</span>
 			<input type="checkbox" id="logging-enabled">
 		</li>
 		<li class="list-group-item list-item">
@@ -56,7 +79,7 @@
 			<input type="checkbox" id="privileged-stream">
 		</li>
 		<li class="list-group-item list-item">
-			<span class="description">Online Suggestions</span>
+			<span class="description">Online suggestions</span>
 			<input type="checkbox" id="online-suggestions">
 		</li>
 		<li class="list-group-item list-item">
@@ -75,10 +98,8 @@
 			</div>
 		</li>
 		<li class="list-group-item list-item">
-			<span class="description">Update User Count</span>
-			<div>
-				<i class="fas fa-sync" id="update-user-count"></i>
-			</div>
+			<span class="description">People to party</span>
+			<input id="people-to-party"/>
 		</li>
 	</ul>
 
@@ -96,7 +117,7 @@
 			<input type="checkbox" id="enqueue-first">
 		</li>
 		<li class="list-group-item list-item">
-			<span class="description">Song cooldown (Minimum time before a song can be queued again. Requires logging. In hours, 0 to disable)</span>
+			<span class="description">Song cooldown (minimum time before a song can be queued again. Requires logging. In hours, 0 to disable)</span>
 			<input id="song-cooldown"/>
 		</li>
 		<li class="list-group-item list-item">
@@ -116,37 +137,11 @@
 			<input id="additional-keywords"/>
 		</li>
 		<li class="list-group-item list-item">
-			<span class="description">Do not enqueue songs containing these words (only Spotify and Soundcloud)</span>
+			<span class="description">Do not enqueue songs containing these words (Spotify only)</span>
 			<input id="forbidden-keywords"/>
 		</li>
 		<li class="list-group-item list-item centered">
-			<button class="btn" id="delete-current-song">Delete Current Song</button>
-		</li>
-	</ul>
-
-	<ul class="list-group">
-		<li class="list-group-item list-header">
-			<i class="fas fa-angle-down settings-collapser collapsed"></i>
-			<span>Party</span>
-		</li>
-		<li class="list-group-item list-item">
-			<span class="description">People to Party</span>
-			<input id="people-to-party"/>
-		</li>
-		<li class="list-group-item list-item">
-			<span class="description">Alarm Probability after each song (from 0 to 1)</span>
-			<input id="alarm-probability"/>
-		</li>
-		<li class="list-group-item list-item">
-			<span class="description">Minimum time between buzzers (in seconds)</span>
-			<input id="buzzer-cooldown"/>
-		</li>
-		<li class="list-group-item list-item">
-			<span class="description">Buzzer success probability. (0 to 1, <0 for default sound)</span>
-			<input id="buzzer-success-probability"/>
-		</li>
-		<li class="list-group-item list-item centered">
-			<button class="btn" id="trigger-alarm">Trigger Alarm</button>
+			<button class="btn" id="delete-current-song">Delete current song</button>
 		</li>
 	</ul>
 
@@ -183,18 +178,15 @@
 			<a href="https://github.com/raveberry/raveberry/blob/master/docs/spotify.md" target="_blank" rel="noopener">Readme</a>
 		</li>
 		<li class="list-group-item list-item">
-			<b>Credentials for device playback</b>
-		</li>
-		<li class="list-group-item list-item">
 			<span class="description">Client ID</span>
-			<input id="spotify-device-client-id"/>
+			<input id="spotify-client-id"/>
 		</li>
 		<li class="list-group-item list-item">
-			<span class="description">Client Secret</span>
-			<input id="spotify-device-client-secret"/>
+			<span class="description">Client secret</span>
+			<input id="spotify-client-secret"/>
 		</li>
 		<li class="list-group-item list-item">
-			<span class="description">Redirect Uri</span>
+			<span class="description">Redirect uri</span>
 			<input id="spotify-redirect-uri"/>
 		</li>
 		<li class="list-group-item list-item">
@@ -202,60 +194,11 @@
 			<div id="spotify-authorize-url"></div>
 		</li>
 		<li class="list-group-item list-item">
-			<span class="description">Auth Url</span>
+			<span class="description">Auth url</span>
 			<input id="spotify-authorized-url"/>
 		</li>
 		<li class="list-group-item list-item centered">
-			<button class="btn" id="set-spotify-device-credentials">Set Credentials</button>
-		</li>
-		<li class="list-group-item list-item">
-			<b>Credentials for local playback</b>
-		</li>
-		<li class="list-group-item list-item">
-			<span class="description">Username</span>
-			<input id="spotify-username"/>
-		</li>
-		<li class="list-group-item list-item">
-			<span class="description">Password</span>
-			<input id="spotify-password"/>
-		</li>
-		<li class="list-group-item list-item">
-			<span class="description">Client ID</span>
-			<input id="spotify-mopidy-client-id"/>
-		</li>
-		<li class="list-group-item list-item">
-			<span class="description">Client Secret</span>
-			<input id="spotify-mopidy-client-secret"/>
-		</li>
-		<li class="list-group-item list-item centered">
-			<button class="btn" id="set-spotify-mopidy-credentials">Set Credentials</button>
-		</li>
-	</ul>
-
-	<ul class="list-group soundcloud-functionality">
-		<li class="list-group-item list-header">
-			<i class="fas fa-angle-down settings-collapser collapsed"></i>
-			<span>Soundcloud</span>
-		</li>
-		<li class="list-group-item list-item">
-			<span class="description">Enabled</span>
-			<input type="checkbox" id="soundcloud-enabled">
-		</li>
-		<li class="list-group-item list-item">
-			<span class="description">Number of online suggestions</span>
-			<input id="soundcloud-suggestions"/>
-		</li>
-		<li class="list-group-item list-item">
-			<span class="description">
-				Authentication Token
-				<a href="https://mopidy.com/ext/soundcloud/#authentication" data-toggle="tooltip" target="_blank" rel="noopener" title="Click here to get the credentials">
-					<i class="fas fa-question-circle"></i>
-				</a>
-			</span>
-			<input type="password" id="soundcloud-auth-token"/>
-		</li>
-		<li class="list-group-item list-item centered">
-			<button class="btn" id="set-soundcloud-credentials">Set Credentials</button>
+			<button class="btn" id="set-spotify-credentials">Set credentials</button>
 		</li>
 	</ul>
 
@@ -275,49 +218,11 @@
 		<li class="list-group-item list-item">
 		<span class="description">
 			Client ID
-			<a href="https://devportal.jamendo.com/admin/applications" data-toggle="tooltip" target="_blank" rel="noopener" title="Click here to get a client id">
-				<i class="fas fa-question-circle"></i>
-			</a>
 		</span>
 			<input id="jamendo-client-id"/>
 		</li>
 		<li class="list-group-item list-item centered">
-			<button class="btn" id="set-jamendo-credentials">Set Credentials</button>
-		</li>
-	</ul>
-
-	<ul class="list-group">
-		<li class="list-group-item list-header">
-			<i class="fas fa-angle-down settings-collapser collapsed"></i>
-			<span>Backup Stream</span>
-		</li>
-		<li class="list-group-item list-item">
-			Set an internet stream to be played when no other song is enqueued. Set empty to disable.
-		</li>
-		<li class="list-group-item list-item">
-			<span class="description">Stream URL</span>
-			<input id="backup-stream"/>
-		</li>
-	</ul>
-
-	<ul class="list-group install-only">
-		<li class="list-group-item list-header">
-			<i class="fas fa-angle-down settings-collapser collapsed"></i>
-			<span>Bluetooth</span>
-		</li>
-		<li class="list-group-item list-item">
-			<span class="description">Scanning</span>
-			<input type="checkbox" id="bluetooth-scanning" autocomplete="off"/>
-		</li>
-		<!--
-		<li class="list-group-item list-item">
-			<label for="bluetooth-device-1">Device 1</label>
-			<input type="radio" name="bluetooth-device" id="12:34:56:78:9A:BD"/>
-		</li>
-		-->
-		<li class="list-group-item list-item">
-			<button class="btn" id="disconnect-bluetooth">Disconnect</button>
-			<button class="btn" id="connect-bluetooth">Connect</button>
+			<button class="btn" id="set-jamendo-credentials">Set credentials</button>
 		</li>
 	</ul>
 
@@ -326,13 +231,9 @@
 			<i class="fas fa-angle-down settings-collapser collapsed"></i>
 			<span>Sound Output</span>
 		</li>
-		<li class="list-group-item list-item install-only">
-			<span class="description">Duplicate audio into visualization if available</span>
-			<input type="checkbox" id="feed-cava">
-		</li>
 		<li class="list-group-item list-item">
 			<span class="description">Output</span>
-			<select class="form-control" id="output">
+			<select class="form-select" id="output">
 			</select>
 		</li>
 		<li class="list-group-item list-item">
@@ -342,38 +243,11 @@
 			<span class="description">Player status (restarting player/server might fix errors)</span>
 			<span id="player-status"></span>
 		</li>
-		<li class="list-group-item list-item centered install-only">
-			<button class="btn" id="restart-player">Restart Player</button>
-		</li>
-	</ul>
-
-	<ul class="list-group install-only">
-		<li class="list-group-item list-header">
-			<i class="fas fa-angle-down settings-collapser collapsed"></i>
-			<span>Wifi</span>
-		</li>
 		<li class="list-group-item list-item">
-			<span class="description">SSID</span>
-			<input id="wifi-ssid"/>
-		</li>
-		<li class="list-group-item list-item">
-			<span class="description">Password</span>
-			<input type="password" id="wifi-password"/>
-		</li>
-		<li class="list-group-item list-item centered">
-			<button class="btn" id="connect-to-wifi">Connect to Wifi</button>
-		</li>
-		<li class="list-group-item list-item">
-			<span class="description">Home Wifi Enabled:</span>
-			<div id="homewifi-enabled"></div>
-		</li>
-		<li class="list-group-item list-item">
-			<button class="btn" id="disable-homewifi">Disable Home Wifi</button>
-			<button class="btn" id="enable-homewifi">Enable Home Wifi</button>
-		</li>
-		<li class="list-group-item list-item">
-			<span class="description">Home Wifi SSID</span>
-			<input id="homewifi-ssid"/>
+			<span class="description">Force a player reconnect now instead of waiting</span>
+			<div>
+				<i class="fas fa-sync" id="reconnect-player"></i>
+			</div>
 		</li>
 	</ul>
 
@@ -386,21 +260,22 @@
 			Note: There can only be one library folder. Make sure that all local music you want to import is inside the given directory. If you change the folder, music from previous libraries will become unavailable. Check your permissions if it doesn't work.
 		</li>
 		<li class="list-group-item list-item">
-			<span class="description">Files Found / Files Processed / Files Added</span>
+			<span class="description">Files found / Files processed / Files added</span>
 			<span id="scan-progress">0 / 0 / 0</span>
 		</li>
 		<li class="list-group-item list-item">
-			<span class="description">Local Library Absolute Path</span>
-			<input id="library-path" value="{{ local_library }}" autocomplete="off"/>
+			<span class="description">Local library absolute path</span>
+			<input id="library-path" value="{{ local_library }}" list="library-path-options"/>
+			<datalist id="library-path-options"></datalist>
 		</li>
 		<li class="list-group-item list-item centered">
-			<button class="btn" id="scan-library">Scan Folder</button>
+			<button class="btn" id="scan-library">Scan folder</button>
 		</li>
 		<li class="list-group-item list-item">
 			You can also automatically create a playlist for each folder after scanning a library. Wait until the library scan completed!
 		</li>
 		<li class="list-group-item list-item centered">
-			<button class="btn" id="create-playlists">Create Playlists</button>
+			<button class="btn" id="create-playlists">Create playlists</button>
 		</li>
 	</ul>
 
@@ -410,47 +285,47 @@
 			<span>Analysis</span>
 		</li>
 		<li class="list-group-item list-item">
-			<span class="description">Start Date</span>
+			<span class="description">Start date</span>
 			<input type="date" id="startdate" autocomplete="off"/>
 		</li>
 		<li class="list-group-item list-item">
-			<span class="description">Start Time</span>
+			<span class="description">Start time</span>
 			<input type="time" id="starttime" autocomplete="off"/>
 		</li>
 		<li class="list-group-item list-item">
-			<span class="description">End Date</span>
+			<span class="description">End date</span>
 			<input type="date" id="enddate" autocomplete="off"/>
 		</li>
 		<li class="list-group-item list-item">
-			<span class="description">End Time</span>
+			<span class="description">End time</span>
 			<input type="time" id="endtime" autocomplete="off"/>
 		</li>
 		<li class="list-group-item list-item centered">
 			<button class="btn" id="analyse">Analyse</button>
 		</li>
 		<li class="list-group-item list-item">
-			<span class="description">Songs Played</span>
+			<span class="description">Songs played</span>
 			<div id="songs-played"></div>
 		</li>
 		<li class="list-group-item list-item">
-			<span class="description">Most Played Song</span>
+			<span class="description">Most played song</span>
 			<div id="most-played-song"></div>
 		</li>
 		<li class="list-group-item list-item">
-			<span class="description">Votes Cast</span>
+			<span class="description">Votes cast</span>
 			<div id="votes-cast"></div>
 		</li>
 		<li class="list-group-item list-item">
-			<span class="description">Highest Voted Song</span>
+			<span class="description">Highest voted song</span>
 			<div id="highest-voted-song"></div>
 		</li>
 		<li class="list-group-item list-item">
-			<span class="description">Most Active Device</span>
+			<span class="description">Most active device</span>
 		</li>
 		<li class="list-group-item list-item" id="most-active-device">
 		</li>
 		<li class="list-group-item list-item">
-			<span class="description">Request Activity</span>
+			<span class="description">Request activity</span>
 		</li>
 		<li class="list-group-item list-item" id="request-activity">
 		</li>
@@ -463,77 +338,11 @@
 			<button class="btn" id="copy-playlist">Copy</button>
 		</li>
 		<li class="list-group-item list-item">
-			<span class="description">Playlist Name</span>
+			<span class="description">Playlist name</span>
 			<input id="saved-playlist-name" autocomplete="off"/>
 		</li>
 		<li class="list-group-item list-item centered">
-			<button class="btn" id="save-as-playlist">Save as Playlist</button>
-		</li>
-	</ul>
-
-	<ul class="list-group install-only">
-		<li class="list-group-item list-header">
-			<i class="fas fa-angle-down settings-collapser collapsed"></i>
-			<span>System</span>
-		</li>
-		<li class="list-group-item list-item">
-			<span class="description">Hotspot Enabled (without considering homewifi):</span>
-			<div id="hotspot-enabled"></div>
-		</li>
-		<li class="list-group-item list-item hotspot-functionality">
-			<button class="btn" id="disable-hotspot">Disable Hotspot</button>
-			<button class="btn" id="enable-hotspot">Enable Hotspot</button>
-		</li>
-		<li class="list-group-item list-item">
-			<span class="description">Wifi Protected:</span>
-			<div id="wifi-protection-enabled"></div>
-		</li>
-		<li class="list-group-item list-item hotspot-functionality">
-			<button class="btn" id="disable-wifi-protection">Unprotect Wifi</button>
-			<button class="btn" id="enable-wifi-protection">Protect Wifi</button>
-		</li>
-		<li class="list-group-item list-item">
-			<span class="description">Tunneling Enabled:</span>
-			<div id="tunneling-enabled"></div>
-		</li>
-		<li class="list-group-item list-item hotspot-functionality">
-			<button class="btn" id="disable-tunneling">Disable Tunneling</button>
-			<button class="btn" id="enable-tunneling">Enable Tunneling</button>
-		</li>
-		<li class="list-group-item list-item">
-			<span class="description">Remote Enabled:</span>
-			<div id="remote-enabled"></div>
-		</li>
-		<li class="list-group-item list-item remote-functionality">
-			<button class="btn" id="disable-remote">Disable Remote</button>
-			<button class="btn" id="enable-remote">Enable Remote</button>
-		</li>
-		<li class="list-group-item list-item">
-			<span class="description">Task Strategy:</span>
-			<div id="task-strategy"></div>
-		</li>
-		<li class="list-group-item list-item">
-			Celery is slightly slower during startup and requires more RAM, but faster when running.
-			Choose Threads if you restart your server often or are on a weak system (e.g. Pi Zero).
-			Changing strategy restarts the server.
-		</li>
-		<li class="list-group-item list-item">
-			<button class="btn" id="disable-celery">Use Threads</button>
-			<button class="btn" id="enable-celery">Use Celery</button>
-		</li>
-	</ul>
-	<ul class="list-group install-only">
-		<li class="list-group-item list-header">
-			<i class="fas fa-angle-down settings-collapser collapsed"></i>
-			<span>Power</span>
-		</li>
-		<li class="list-group-item list-item">
-			<button class="btn" id="restart-server">Restart Server</button>
-			<button class="btn" id="kill-workers">Kill Workers</button>
-		</li>
-		<li class="list-group-item list-item">
-			<button class="btn" id="reboot-system">Reboot System</button>
-			<button class="btn" id="shutdown-system">Shutdown System</button>
+			<button class="btn" id="save-as-playlist">Save as playlist</button>
 		</li>
 	</ul>
 
@@ -543,19 +352,19 @@
 			<span>About</span>
 		</li>
 		<li class="list-group-item list-item">
-			<span class="description">Raveberry Version</span>
+			<span class="description">Raveberry version</span>
 			<div>{{ version }}</div>
 		</li>
 		<li class="list-group-item list-item">
-			<span class="description">Latest Version</span>
+			<span class="description">Latest version</span>
 			<div>
 				<span id="latest-version">unknown</span>
 				<i class="fas fa-sync" id="get-latest-version"></i>
 			</div>
 		</li>
 		<li class="list-group-item list-item">
-			<span class="description">Update Information Policy</span>
-			<select id="update-information-policy">
+			<span class="description">Update information policy</span>
+			<select class="form-select" id="update-information-policy">
 				<option value="yes">Remind me</option>
 				<option value="no">Don't remind me</option>
 			</select>
@@ -564,13 +373,9 @@
 			<span class="description">Changelog</span>
 			<button class="btn" id="open-changelog">Show</button>
 		</li>
-		<li class="list-group-item list-item install-only">
-			<span class="description">Upgrade Raveberry</span>
-			<button class="btn" id="open-upgrade-dialog">Upgrade</button>
-		</li>
 	</ul>
 
-	<div id="changelog-modal" class="modal fade" role="dialog">
+	<div id="changelog-modal" class="modal fade" tabindex="-1" role="dialog">
 		<div class="modal-dialog">
 			<div class="modal-content">
 				<div id="changelog">
@@ -581,22 +386,6 @@
 		</div>
 	</div>
 
-	<div id="upgrade-modal" class="modal fade" role="dialog">
-		<div class="modal-dialog">
-			<div class="modal-content">
-				<div>
-					Are you sure that you want to upgrade? <br/>
-					If this config contains an old database backup, <br/>
-					your data <strong>will be lost</strong>! <br/>
-					(using the config from your install directory)
-				</div>
-				<div id="upgrade-config">
-					Fetching config...
-				</div>
-				<button class="btn" id="confirm-upgrade">Yes, I'm sure</button>
-			</div>
-		</div>
-	</div>
 </div>
 
 {% endblock %}

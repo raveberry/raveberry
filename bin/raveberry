@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Command line program that handles the Raveberry installation."""
-import getpass
+
 import os
 import shutil
 import subprocess
@@ -8,7 +8,7 @@ import sys
 import argparse
 import pathlib
 import importlib.util
-from typing import Optional, Tuple, Dict, Any
+import dotenv
 
 
 class Raveberry:
@@ -25,41 +25,39 @@ class Raveberry:
             self.module_directory = None
 
         self.local_directory = str(pathlib.Path(__file__).parent.parent / "backend")
-        self.directory: Optional[str] = None
-        self.module_used: Optional[bool] = None
-        self.default_config: Optional[str] = None
-        self.used_config: Optional[str] = None
+        self.directory: str | None = None
+        self.module_used: bool | None = None
 
     def main(self) -> None:
-        """Parses the commandline and executes the corresponding method."""
+        class NoIndentFormatter(argparse.RawTextHelpFormatter):
+            """Keep the text for the positional argument help unindented."""
+
+            def _format_action(self, action):
+                original = self._max_help_position
+                try:
+                    if not action.option_strings:
+                        self._max_help_position = 1
+                    return super()._format_action(action)
+                finally:
+                    self._max_help_position = original
+
         parser = argparse.ArgumentParser(
             description="""\
         A multi-user music server with a focus on participation.
         For more info visit https://github.com/raveberry/raveberry""",
-            formatter_class=argparse.RawTextHelpFormatter,
-            # formatter_class=argparse.RawDescriptionHelpFormatter,
+            formatter_class=NoIndentFormatter,
         )
         parser.add_argument(
-            "command",
-            nargs="?",
-            help="""\
-run         run a basic version of Raveberry
-install     install Raveberry into the system
-help        show this help and exit""",
-        )
-        parser.add_argument(
-            "--version", "-v", action="store_true", help="print version and exit"
-        )
-        parser.add_argument(
-            "--config-file",
-            "-c",
-            type=str,
-            help="specify a config file to use for install",
-        )
-        parser.add_argument(
-            "--confirm-config",
+            "--version",
+            "-v",
             action="store_true",
-            help="do not prompt to confirm the config file",
+            help="print version information and exit",
+        )
+        parser.add_argument(
+            "--env",
+            "-e",
+            default="./.env",
+            help="path to the configuration environment file (default: './.env')",
         )
         parser.add_argument(
             "--local",
@@ -67,66 +65,94 @@ help        show this help and exit""",
             help="use the local folder even if the module is installed",
         )
         parser.add_argument(
-            "--celery",
+            "--skip-seeding",
             action="store_true",
-            help="use Celery to handle long running tasks",
+            help=(
+                "don't seed the database with default configuration "
+                "(do not use this the first run)"
+            ),
+        )
+        parser.add_argument(
+            "--seed-only",
+            action="store_true",
+            help="exit after seeding the database",
+        )
+        parser.add_argument(
+            "--prod",
+            action="store_true",
+            help="don't run Raveberry in debug mode",
         )
         parser.add_argument(
             "--nomopidy",
             action="store_true",
-            help="don't start mopidy if it isn't running",
+            help="do not run mopidy music player",
         )
         parser.add_argument(
-            "--use-default-password-i-promise-ill-change-it",
+            "--postgres",
             action="store_true",
-            help="don't ask for an admin password and use 'admin'",
+            help="use postgres as a database backend instead of sqlite",
         )
+        parser.add_argument(
+            "--celery",
+            action="store_true",
+            help="start the celery service workers",
+        )
+
+        parser.add_argument(
+            "command",
+            choices=["help", "version", "run", "celery"],
+            help="""\
+help         show this help and exit
+version      print version information and exit
+run          run Raveberry with default options
+celery       equal to raveberry run --prod --nomopidy --postgres --celery run""",
+        )
+
         args = parser.parse_args()
 
         if args.local or not self.module_found:
             self.module_used = False
             self.directory = self.local_directory
-            default_config = os.path.join(self.local_directory, "config/raveberry.yaml")
         else:
             self.module_used = True
             self.directory = self.module_directory
-            default_config = os.path.join(
-                self.module_directory, "config/raveberry.yaml"
-            )
 
-        self.default_config = os.path.abspath(default_config)
-        self.used_config = self.default_config
-        if args.config_file:
-            self.used_config = os.path.abspath(args.config_file)
+        if not os.path.isfile(args.env):
+            print(f"{args.env} does not exist")
+            if args.env != "./.env":
+                sys.exit(1)
+            else:
+                print("copying .env.example")
+                shutil.copy(
+                    pathlib.Path(self.directory) / "config" / ".env.example", args.env
+                )
+        print(f"using {args.env}")
+        dotenv.load_dotenv(args.env)
+
         assert self.directory
         os.chdir(self.directory)
 
         if args.version:
-            self.version()
+            print(self.version())
+            sys.exit(0)
 
-        if not args.command:
+        if args.command == "help":
             parser.print_help()
-            sys.exit(1)
+            sys.exit(0)
+        elif args.command == "version":
+            print(self.version())
+            sys.exit(0)
+        elif args.command == "celery":
+            args.prod = True
+            args.nomopidy = True
+            args.postgres = True
+            args.celery = True
 
-        command = args.command.lstrip("-")
-        choices = ["run", "install"]
-        if command not in choices:
-            parser.print_help()
-            sys.exit(1)
-        elif command == "run":
-            self.run_server(args.nomopidy, args.celery)
-        elif command == "install":
-            self.install(
-                config_confirmed=args.confirm_config,
-                use_default_password=args.use_default_password_i_promise_ill_change_it,
-            )
-        else:
-            print("unknown command")
-            sys.exit(1)
+        self.run_server(args)
 
-    def version(self) -> None:
+    def version(self) -> str:
         """Returns the version of the used Raveberry instance.
-        Distinguishes between system, user and local instance."""
+        Distinguishes between pypi and local instance."""
         with open("VERSION", encoding="utf-8") as version_file:
             version = version_file.read().strip()
         if self.module_used:
@@ -136,84 +162,129 @@ help        show this help and exit""",
                 version += " (user)"
         else:
             version += " (local)"
-        print(version)
-        sys.exit(0)
+        return version
 
-    @staticmethod
-    def _start_processes(
-        nomopidy: bool,
-        use_celery: bool,
-    ) -> Tuple[Optional[subprocess.Popen], Optional[subprocess.Popen]]:
-        mopidy: Optional[subprocess.Popen] = None
-        celery: Optional[subprocess.Popen] = None
-        if not nomopidy:
-            try:
-                subprocess.check_call("pgrep mopidy".split(), stdout=subprocess.DEVNULL)
-            except subprocess.CalledProcessError:
-                print("mopidy not yet running, waiting for it to come up...")
-                mopidy = subprocess.Popen(  # pylint: disable=consider-using-with
-                    ["mopidy"], stderr=subprocess.PIPE, text=True
-                )
-                # wait until mopidy started its server
-                assert mopidy.stderr
-                for line in mopidy.stderr:
-                    line = line.strip()
-                    print(line)
-                    if "HTTP server running" in line:
-                        break
-        if use_celery:
-            try:
-                subprocess.check_call(
-                    ["pgrep", "-f", "celery -A core.tasks"], stdout=subprocess.DEVNULL
-                )
-            except subprocess.CalledProcessError:
-                celery = subprocess.Popen(  # pylint: disable=consider-using-with
-                    "python3 manage.py startcelery".split(),
-                    env={"DJANGO_DEBUG": "1", **os.environ},
-                    stdin=subprocess.DEVNULL,
-                )
-        return mopidy, celery
-
-    def run_server(self, nomopidy=False, use_celery=False) -> None:
-        """Run Raveberry with user privileges."""
+    def run_server(self, args: argparse.Namespace) -> None:
         spec = importlib.util.find_spec("django")
         if spec is None:
             print("Please install required dependencies:")
-            print("\tpip3 install raveberry[run]")
+            print("\tpip3 install raveberry")
             sys.exit(1)
-        if not os.path.isfile("db.sqlite3"):
-            print("first time running raveberry, preparing...")
-            self.user_prepare()
-        print("This is the basic raveberry version using a debug server.")
-        print("To install with all features run `raveberry install`")
 
-        mopidy, celery = self._start_processes(nomopidy, use_celery)
+        required_packages = [("ffmpeg", "ffmpeg")]
+        if not args.nomopidy:
+            required_packages += [("mopidy", "mopidy")]
+        self.check_packages(required_packages)
 
-        additional_env = {}
-        if not use_celery:
-            additional_env["DJANGO_NO_CELERY"] = "1"
+        env = self._server_environment(args)
+        if not args.skip_seeding:
+            self._seed_database(args.postgres, env)
+        if args.seed_only:
+            sys.exit(0)
 
+        mopidy_process = self._start_mopidy(args.nomopidy)
+        celery_process = self._start_celery(args.celery, env)
         try:
             subprocess.call(
-                "python3 manage.py migrate".split(),
-                env={"DJANGO_DEBUG": "1", **os.environ},
-            )
-            subprocess.call(
                 "python3 manage.py runserver 0:8080".split(),
-                env={"DJANGO_DEBUG": "1", **additional_env, **os.environ},
+                env={**env, **os.environ},
             )
         except KeyboardInterrupt:
             pass
         finally:
-            if mopidy:
-                mopidy.terminate()
-            if celery:
+            if mopidy_process:
+                mopidy_process.terminate()
+            if celery_process:
                 subprocess.call(["pkill", "-9", "-f", "celery -A core.tasks"])
 
     @staticmethod
-    def user_prepare() -> None:
-        """Prepare the userspace version of Raveberry."""
-        required_packages = [("ffmpeg", "ffmpeg"), ("mopidy", "mopidy")]
+    def _server_environment(args: argparse.Namespace) -> dict[str, str]:
+        env: dict[str, str] = {}
+        # bin/raveberry defaults to a debug server by explicitly setting the env variables
+        # the manage.py runserver without env variables defaults to a prod server
+        if not args.prod:
+            env["DJANGO_DEBUG"] = "1"
+        if not args.postgres:
+            env["SQLITE"] = "1"
+        if not args.celery:
+            env["DJANGO_NO_CELERY"] = "1"
+        return env
+
+    @staticmethod
+    def _seed_database(postgres: bool, env: dict[str, str]) -> None:
+        if postgres:
+            if "POSTGRES_HOST" not in os.environ:
+                os.environ["PGHOST"] = "localhost"
+            try:
+                subprocess.check_call(
+                    "psql -h localhost -U raveberry -d raveberry -c ".split()
+                    + ["select 1;"],
+                    stdout=subprocess.DEVNULL,
+                    env={"PGPASSWORD": "raveberry", **os.environ},
+                )
+            except subprocess.CalledProcessError:
+                print("user raveberry has no postgres access. run:")
+                print(
+                    "  sudo -u postgres psql -c "
+                    "\"CREATE ROLE raveberry WITH LOGIN PASSWORD 'raveberry';\""
+                )
+                print(
+                    '  sudo -u postgres psql -c "CREATE DATABASE raveberry OWNER raveberry;"'
+                )
+                sys.exit(1)
+        try:
+            subprocess.check_call(
+                ["/bin/bash", "scripts/seed_database.sh"],
+                env={**env, **os.environ},
+            )
+        except subprocess.CalledProcessError:
+            sys.exit(1)
+
+    @staticmethod
+    def _start_mopidy(nomopidy: bool) -> subprocess.Popen | None:
+        """Start Mopidy when requested and not already running."""
+        if nomopidy:
+            return None
+        try:
+            subprocess.check_call("pgrep mopidy".split(), stdout=subprocess.DEVNULL)
+            print("mopidy already running")
+            return None
+        except subprocess.CalledProcessError:
+            print("mopidy not yet running, waiting for it to come up...")
+            # The process needs to be accessed later outside of this function,
+            # so we cannot use a context manager here.
+            # pylint: disable=consider-using-with
+            mopidy_process = subprocess.Popen(
+                ["mopidy"], stderr=subprocess.PIPE, text=True
+            )
+            # wait until mopidy started its server
+            assert mopidy_process.stderr
+            for line in mopidy_process.stderr:
+                line = line.strip()
+                print(line)
+                if "HTTP server running" in line:
+                    break
+            return mopidy_process
+
+    @staticmethod
+    def _start_celery(celery: bool, env: dict[str, str]) -> subprocess.Popen | None:
+        """Start the Celery worker when requested and not already running."""
+        if not celery:
+            return None
+        try:
+            subprocess.check_call(
+                ["pgrep", "-f", "celery -A core.tasks"], stdout=subprocess.DEVNULL
+            )
+            return None
+        except subprocess.CalledProcessError:
+            return subprocess.Popen(
+                "python3 manage.py startcelery".split(),
+                env={**env, **os.environ},
+                stdin=subprocess.DEVNULL,
+            )
+
+    @staticmethod
+    def check_packages(required_packages) -> None:
         missing_packages = []
         for executable, package_name in required_packages:
             if not shutil.which(executable):
@@ -224,107 +295,6 @@ help        show this help and exit""",
                 + " ".join(missing_packages)
             )
             sys.exit(1)
-
-        subprocess.call(["/bin/bash", "setup/user_prepare.sh"])
-
-    def _load_config(self, config_confirmed: bool = False) -> Dict[str, Any]:
-        import yaml  # pylint: disable=import-outside-toplevel
-
-        if not config_confirmed:
-            print(
-                f"""This install will change system files, backups are recommended.
-    For advanced features (e.g. Spotify, Visualization, Hotspot) edit the config before continuing.
-        config: {self.used_config}"""
-            )
-            if not self.module_used:
-                assert self.directory
-                print("Using folder: " + self.directory)
-
-            answer = input("Continue? [Y/n] ")
-            while answer not in ["", "Y", "y", "Yes", "yes", "N", "n", "No", "no"]:
-                answer = input('Please answers "yes" or "no": ')
-            if answer in ["N", "n", "No", "no"]:
-                sys.exit(0)
-
-        assert self.used_config
-        assert self.default_config
-        if self.used_config != self.default_config:
-            # If the user provided a different config, copy it to the default config's location,
-            # so it is available for upgrades after the install.
-            shutil.copyfile(self.used_config, self.default_config)
-
-        with open(self.used_config, encoding="utf-8") as config_file:
-            config = yaml.safe_load(config_file)
-
-        return config
-
-    @staticmethod
-    def _set_admin_password(
-        config: Dict[str, Any], use_default_password: bool = False
-    ) -> None:
-        # the sudo in this command allows ansible
-        # to become root without entering the password a second time
-        db_exists = not subprocess.call(
-            'sudo -u postgres psql -lqt | cut -d \\| -f 1 | grep -qw "raveberry"',
-            shell=True,
-            stderr=subprocess.DEVNULL,
-        )
-        if config["db_backup"] or db_exists:
-            # another database is already present, do not ask for a new admin password
-            pass
-        else:
-            if use_default_password:
-                os.environ["ADMIN_PASSWORD"] = "admin"
-            else:
-                while True:
-                    admin_password = getpass.getpass("Set admin password: ")
-                    admin_password_confirmed = getpass.getpass(
-                        "Confirm admin password: "
-                    )
-                    if admin_password == admin_password_confirmed:
-                        os.environ["ADMIN_PASSWORD"] = admin_password
-                        break
-                    print("Passwords didn't match")
-
-    def install(self, config_confirmed=False, use_default_password=False) -> None:
-        """Install Raveberry into the system."""
-        if not shutil.which("rsync"):
-            print("Please install rsync")
-            print("\tsudo apt install rsync")
-            sys.exit(1)
-        if not shutil.which("ansible-playbook"):
-            print("Please install the required dependencies:")
-            print("\tpip3 install raveberry[install]")
-            print("If you already installed them, try adding them to PATH:")
-            print('\texport PATH="$HOME/.local/bin:$PATH"')
-            sys.exit(1)
-
-        config = self._load_config(config_confirmed=config_confirmed)
-
-        self._set_admin_password(config, use_default_password=use_default_password)
-
-        returncode = subprocess.call(
-            [
-                "ansible-playbook",
-                "-i",
-                "localhost,",
-                "-e",
-                "ansible_python_interpreter=auto_silent",
-                "--connection",
-                "local",
-                "setup/system_install.yaml",
-            ]
-        )
-        if returncode == 0:
-            print(
-                """
-        Finished!
-
-        Raveberry was successfully installed.
-        You can now visit http://raveberry.local/"""
-            )
-        else:
-            sys.exit(returncode)
 
 
 if __name__ == "__main__":

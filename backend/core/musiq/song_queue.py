@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import random
-from typing import TYPE_CHECKING, Optional, Tuple
+from typing import TYPE_CHECKING
 
 from django.db import models, transaction
 from django.db.models import F, QuerySet
@@ -15,7 +15,7 @@ if TYPE_CHECKING:
     from core.musiq.song_utils import Metadata
 
 
-class SongQueue(models.Manager):
+class SongQueue(models.Manager["QueuedSong"]):
     """This is the manager for the QueuedSong model.
     Handles all operations on the queue."""
 
@@ -33,7 +33,7 @@ class SongQueue(models.Manager):
     @transaction.atomic
     def enqueue(
         self,
-        metadata: "Metadata",
+        metadata: Metadata,
         manually_requested: bool,
         votes=0,
         enqueue_first=False,
@@ -41,6 +41,7 @@ class SongQueue(models.Manager):
         """Creates a new song at the end of the queue and returns it."""
         last = self.last()
         index = 1 if last is None else last.index + 1
+        assert metadata["external_url"]
         song = self.create(
             index=index,
             votes=votes,
@@ -57,7 +58,7 @@ class SongQueue(models.Manager):
         return song
 
     @transaction.atomic
-    def dequeue(self) -> Tuple[int, Optional["QueuedSong"]]:
+    def dequeue(self) -> tuple[int, QueuedSong | None]:
         """Removes the first completed song from the queue and returns its id and the object."""
         song = self.confirmed().first()
         if song is None:
@@ -92,7 +93,7 @@ class SongQueue(models.Manager):
         to_deprioritize.save()
 
     @transaction.atomic
-    def remove(self, key: int) -> "QueuedSong":
+    def remove(self, key: int) -> QueuedSong:
         """Removes the song specified by :param key: from the queue and returns it."""
         to_remove = self.get(id=key)
         to_remove.delete()
@@ -101,17 +102,21 @@ class SongQueue(models.Manager):
 
     @transaction.atomic
     def reorder(
-        self, new_prev_id: Optional[int], element_id: int, new_next_id: Optional[int]
+        self, new_prev_id: int | None, element_id: int, new_next_id: int | None
     ) -> None:
         """Moves the song specified by :param element_id:
         between the two songs :param new_prev_id: and :param new_next_id:."""
 
-        new_prev = self.filter(id=new_prev_id).first()
+        new_prev = (
+            self.filter(id=new_prev_id).first() if new_prev_id is not None else None
+        )
         try:
             to_reorder = self.get(id=element_id)
         except core.models.QueuedSong.DoesNotExist as error:
             raise ValueError("reordered song does not exist") from error
-        new_next = self.filter(id=new_next_id).first()
+        new_next = (
+            self.filter(id=new_next_id).first() if new_next_id is not None else None
+        )
 
         first = self.first()
         last = self.last()
@@ -170,7 +175,7 @@ class SongQueue(models.Manager):
             song.save()
 
     @transaction.atomic
-    def vote(self, key: int, amount: int, threshold: int) -> Optional["QueuedSong"]:
+    def vote(self, key: int, amount: int, threshold: int) -> QueuedSong | None:
         """Modify the vote-count of the song specified by :param key: by :param amount: votes.
         If the song is now below the threshold, remove and return it."""
         self.filter(id=key).update(votes=F("votes") + amount)

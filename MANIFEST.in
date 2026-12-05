@@ -1,11 +1,9 @@
-graft raveberry/core/
 graft raveberry/config/
+graft raveberry/core/
 graft raveberry/logs/
 graft raveberry/main/
-graft raveberry/resources/
 graft raveberry/requirements/
 graft raveberry/scripts/
-graft raveberry/setup/
 graft raveberry/static/
 graft raveberry/templates/
 include raveberry/.gitignore

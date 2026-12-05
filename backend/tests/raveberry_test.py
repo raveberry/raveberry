@@ -1,3 +1,5 @@
+"""Common Django test case setup for the Raveberry application."""
+
 import json
 import logging
 import time
@@ -13,6 +15,8 @@ from tests import util
 
 
 class RaveberryTest(TransactionTestCase):
+    """Set up the test worker, client, and Redis state."""
+
     celery_worker: Any
 
     @classmethod
@@ -61,8 +65,3 @@ class RaveberryTest(TransactionTestCase):
         self, break_condition: Callable[[dict], bool], timeout: float = 1
     ) -> dict:
         return self._poll_state("musiq-state", break_condition, timeout=timeout)
-
-    def _poll_lights_state(
-        self, break_condition: Callable[[dict], bool], timeout: float = 1
-    ) -> dict:
-        return self._poll_state("lights-state", break_condition, timeout=timeout)

@@ -2,18 +2,17 @@
 
 import os
 import random
-from typing import Any, Dict
+from typing import Any
 
+import requests
 from django.core.handlers.wsgi import WSGIRequest
 from django.db import transaction
 from django.http import HttpResponseBadRequest, HttpResponseRedirect
 from django.http.response import HttpResponse, JsonResponse
-from django.shortcuts import render
 from django.urls import reverse
 
 from django.conf import settings as conf
 from core import models, redis, user_manager
-from core.lights import controller
 from core.musiq import musiq
 from core.settings import storage
 from core.settings import system
@@ -46,7 +45,7 @@ def _increment_counter() -> int:
     return counter.value
 
 
-def context(request: WSGIRequest) -> Dict[str, Any]:
+def context(request: WSGIRequest) -> dict[str, Any]:
     """Returns the base context that is needed on every page.
     Increments the visitors counter."""
     from core import urls
@@ -68,7 +67,7 @@ def context(request: WSGIRequest) -> Dict[str, Any]:
         # 1. a color is assigned to every user on page load, not on first interaction
         # 2. during state updates every session receives all information,
         #    thus we would have to send the mapping to everyone, revealing session keys
-        "user_color": user_manager.color_of(request.session.session_key),
+        "user_color": user_manager.color_of(request),
         "privileges": {
             "everybody": storage.Privileges.everybody,
             "mod": storage.Privileges.mod,
@@ -84,12 +83,11 @@ def context(request: WSGIRequest) -> Dict[str, Any]:
         "local_enabled": storage.get("local_enabled"),
         "youtube_enabled": storage.get("youtube_enabled"),
         "spotify_enabled": storage.get("spotify_enabled"),
-        "soundcloud_enabled": storage.get("soundcloud_enabled"),
         "jamendo_enabled": storage.get("jamendo_enabled"),
     }
 
 
-def state_dict() -> Dict[str, Any]:
+def state_dict() -> dict[str, Any]:
     """This function constructs a base state dictionary with website wide state.
     Pages sending states extend this state dictionary."""
     try:
@@ -99,19 +97,13 @@ def state_dict() -> Dict[str, Any]:
     return {
         "partymode": user_manager.partymode_enabled(),
         "users": user_manager.get_count(),
+        "fraudDetected": redis.get("fraud_detected"),
         "visitors": models.Counter.objects.get_or_create(id=1, defaults={"value": 0})[
             0
         ].value,
-        "lightsEnabled": redis.get("lights_active"),
         "playbackError": redis.get("playback_error"),
-        "alarm": redis.get("alarm_playing"),
         "defaultPlatform": default_platform,
     }
-
-
-def no_stream(request: WSGIRequest) -> HttpResponse:
-    """Renders the /stream page. If this is reached, there is no stream active."""
-    return render(request, "no_stream.html", context(request))
 
 
 def submit_hashtag(request: WSGIRequest) -> HttpResponse:
@@ -128,28 +120,20 @@ def submit_hashtag(request: WSGIRequest) -> HttpResponse:
 
 
 def logged_in(request: WSGIRequest) -> HttpResponse:
-    """This endpoint is visited after every login.
-    Redirect the admin to the settings and everybody else to the musiq page."""
     if user_manager.is_admin(request.user):
         return HttpResponseRedirect(reverse("settings"))
     return HttpResponseRedirect(reverse("musiq"))
 
 
-def set_user_color(request: WSGIRequest) -> None:
-    """Set user color for indication of votes.
-    Situated in base because the dropdown is accessible from every page."""
+def set_user_color(request: WSGIRequest) -> HttpResponse:
     return user_manager.set_user_color(request)
 
 
-def set_lights_shortcut(request: WSGIRequest) -> None:
-    """Request endpoint for the lights shortcut.
-    Situated in base because the dropdown is accessible from every page."""
-    return controller.set_lights_shortcut(request)
-
-
 def upgrade_available(_request: WSGIRequest) -> HttpResponse:
-    """Checks whether newer Raveberry version is available."""
-    latest_version = system.fetch_latest_version()
+    try:
+        latest_version = system.fetch_latest_version()
+    except (requests.exceptions.ConnectionError, requests.HTTPError):
+        return JsonResponse(False, safe=False)
     current_version = conf.VERSION
     if latest_version and latest_version != current_version:
         return JsonResponse(True, safe=False)
@@ -157,5 +141,4 @@ def upgrade_available(_request: WSGIRequest) -> HttpResponse:
 
 
 def update_state() -> None:
-    """Sends an update event to all connected clients."""
     send_state(state_dict())

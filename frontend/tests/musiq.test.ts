@@ -1,7 +1,10 @@
 import * as autocomplete from '@src/musiq/autocomplete';
 import * as buttons from '@src/musiq/buttons';
 import * as update from '@src/musiq/update';
+import * as api from '@src/util';
 import * as util from './util';
+import {waitFor} from '@testing-library/dom';
+import '@testing-library/jest-dom';
 
 beforeAll(() => {
   util.renderTemplate('musiq.html');
@@ -13,162 +16,201 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  jest.restoreAllMocks();
+  jest.useRealTimers();
   localStorage.clear();
 });
 
-test('autocomplete list', () => {
+test('autocomplete renders offline and online suggestions', async () => {
   autocomplete.onReady();
+  const suggestions = [
+    {value: 'local song', type: 'local'},
+    {value: 'youtube song', type: 'youtube'},
+    {value: 'another youtube song', type: 'youtube'},
+    {value: 'spotify song', type: 'spotify'},
+  ];
+  const fetch = jest.spyOn(globalThis, 'fetch')
+      .mockImplementation(async () => util.jsonResponse(suggestions));
+  const input = document.querySelector<HTMLInputElement>('#music-input');
+  input!.value = 'test';
+  input!.dispatchEvent(new Event('input', {bubbles: true}));
 
-  // this get is called twice, once for online and once for offline suggestions
-  const get = jest.fn().mockImplementation(() => {
-    const suggestions = [
-      {'type': 'local'},
-      {'type': 'youtube'},
-      {'type': 'youtube'},
-      {'type': 'spotify'},
-    ];
-    return $.Deferred().resolve(suggestions);
+  await waitFor(() => {
+    expect(document.querySelectorAll('.autocomplete-dropdown li'))
+        .toHaveLength(9);
   });
-  $.get = get;
+  const items = Array.from(
+      document.querySelectorAll('.autocomplete-dropdown li'));
+  const iconClasses = items.map((item) =>
+    item.querySelector('i')!.className);
 
-  $('#music-input').val('test');
-  $('#music-input').autocomplete('search');
-  const suggestions = $('.ui-autocomplete li');
-
-  function iconClassesOf(element) {
-    return $(element).find('i')[0].className;
-  }
-  expect(suggestions.length).toBe(9);
-  expect(iconClassesOf(suggestions[0])).not.toEqual(iconClassesOf(suggestions[1]));
-  expect(iconClassesOf(suggestions[1])).not.toEqual(iconClassesOf(suggestions[2]));
-  expect(iconClassesOf(suggestions[2])).toEqual(iconClassesOf(suggestions[3]));
-  expect(iconClassesOf(suggestions[3])).not.toEqual(iconClassesOf(suggestions[4]));
-  expect(iconClassesOf(suggestions[1])).toEqual(iconClassesOf(suggestions[5]));
-  expect(iconClassesOf(suggestions[2])).toEqual(iconClassesOf(suggestions[6]));
-  expect(iconClassesOf(suggestions[3])).toEqual(iconClassesOf(suggestions[7]));
-  expect(iconClassesOf(suggestions[4])).toEqual(iconClassesOf(suggestions[8]));
+  expect(iconClasses[0]).toContain('fa-search');
+  expect(iconClasses[1]).toContain('fa-hdd');
+  expect(iconClasses[2]).toContain('fa-youtube');
+  expect(iconClasses[3]).toContain('fa-youtube');
+  expect(iconClasses[4]).toContain('fa-spotify');
+  expect(iconClasses.slice(1, 5)).toEqual(iconClasses.slice(5, 9));
+  expect(fetch).toHaveBeenCalledTimes(2);
 });
 
-test('key retrieval of songs', () => {
+function makeQueueSong(id: number) {
+  return {
+    id,
+    queueKey: id,
+    title: `Song ${id}`,
+    artist: '',
+    votes: 0,
+    index: id,
+    internalUrl: null,
+    externalUrl: '',
+    streamUrl: null,
+    duration: 180,
+    durationFormatted: '3:00',
+    requestedBy: null,
+    upvotes: [],
+    downvotes: [],
+  };
+}
+
+function makeState(songIds: number[]) {
+  return {
+    partymode: false,
+    users: 0,
+    fraudDetected: false,
+    visitors: 0,
+    defaultPlatform: 'local',
+    playbackError: false,
+    musiq: {
+      fraudPrevention: 'None',
+      currentSong: null,
+      songQueue: songIds.map(makeQueueSong),
+      progress: 0,
+      paused: true,
+      shuffle: false,
+      repeat: false,
+      autoplay: false,
+      volume: 0.5,
+      totalTimeFormatted: '0:00',
+    },
+  };
+}
+
+function queueSongKeys() {
+  return Array.from(document.querySelectorAll('.queue-info-time'))
+      .map((element) => buttons.keyOfElement(element));
+}
+
+test('key retrieval of songs', async () => {
   const ids = [14, 52, 59, 46, 73];
-  update.updateState({
-    'musiq': {
-      'currentSong': {'queueKey': ids[0]},
-      'songQueue': [
-        {'id': ids[1]},
-        {'id': ids[2]},
-        {'id': ids[3]},
-        {'id': ids[4]},
-      ],
+  await update.updateState({
+    ...makeState([]),
+    musiq: {
+      ...makeState(ids.slice(1)).musiq,
+      currentSong: {
+        id: ids[0],
+        queueKey: ids[0],
+        title: 'Test song',
+        artist: '',
+        votes: 0,
+        externalUrl: '',
+        internalUrl: null,
+        streamUrl: null,
+        duration: 180,
+        durationFormatted: '3:00',
+        upvotes: [],
+        downvotes: [],
+      },
     },
   });
-  expect(update.state.currentSong.queueKey).toEqual(ids[0]);
-  $('.queue-info-time').each((index, element) => {
-    expect(buttons.keyOfElement($(element))).toEqual(ids[index+1]);
-  });
+  expect(update.state!.currentSong!.queueKey).toEqual(ids[0]);
+  expect(queueSongKeys()).toEqual(ids.slice(1));
 });
 
-test('request random archived song', (done) => {
-  buttons.onReady();
+test('queue updates after items are reordered', async () => {
+  jest.useFakeTimers();
+  await update.updateState(makeState([1, 2, 3, 4]));
+  expect(queueSongKeys()).toEqual([1, 2, 3, 4]);
 
-  const get = jest.fn().mockImplementation(() => {
-    const suggestion = {
-      'suggestion': 'random suggestion',
-      'key': 54,
-    };
-    return $.Deferred().resolve(suggestion);
-  });
-  $.get = get;
+  await update.updateState(makeState([2, 3, 1, 4]));
+  await jest.advanceTimersByTimeAsync(500);
+  expect(queueSongKeys()).toEqual([2, 3, 1, 4]);
 
-  $('#random-suggestion').click();
-  expect($('#music-input')[0]).toHaveValue('random suggestion');
-  setTimeout(() => {
-    expect($('#request-archived-music')[0]).toBeVisible();
-    expect($('#request-new-music')[0]).not.toBeVisible();
-
-    const post = jest.fn().mockImplementation((url, data) => {
-      expect(data).toMatchObject({
-        'query': 'random suggestion',
-        'key': 54,
-      });
-      done();
-      return $.Deferred();
-    });
-    $.post = post;
-    $('#request-archived-music').click();
-  }, 60);
+  await update.updateState(makeState([2, 1, 3, 4]));
+  await jest.advanceTimersByTimeAsync(500);
+  expect(queueSongKeys()).toEqual([2, 1, 3, 4]);
 });
 
-test('request new song', (done) => {
+test('request random archived song', async () => {
   buttons.onReady();
-
-  $('#music-input').val('test');
-  expect($('#request-archived-music')[0]).not.toBeVisible();
-  expect($('#request-new-music')[0]).toBeVisible();
-
-  const post = jest.fn().mockImplementation((url, data) => {
-    expect(data).toMatchObject({
-      'query': 'test',
-    });
-    expect(data).not.toHaveProperty('key');
-    done();
-    return $.Deferred();
+  jest.spyOn(api, 'get').mockResolvedValue({
+    suggestion: 'random suggestion',
+    key: 54,
   });
-  $.post = post;
+  const post = jest.spyOn(api, 'post')
+      .mockResolvedValue({message: 'Queued', key: 54});
 
-  $('#request-new-music').click();
+  document.querySelector<HTMLElement>('#random-suggestion')!.click();
+  await waitFor(() => {
+    expect(    document.querySelector<HTMLInputElement>('#music-input')!.value)
+        .toBe('random suggestion');
+    expect(document.querySelector('#request-button-container'))
+        .toHaveClass('morphed');
+  });
+  expect(document.querySelector('#request-archived-music')).toBeVisible();
+  expect(document.querySelector('#request-new-music')).not.toBeVisible();
+
+  document.querySelector<HTMLElement>('#request-archived-music')!.click();
+  await waitFor(() => expect(post).toHaveBeenCalled());
+  expect(post).toHaveBeenCalledWith(
+      urls['musiq']['request-music'],
+      expect.objectContaining({
+        query: 'random suggestion',
+        key: 54,
+      }));
 });
 
-test('additional song info', (done) => {
+test('request new song', async () => {
   buttons.onReady();
+  const input = document.querySelector<HTMLInputElement>('#music-input');
+  input!.value = 'test';
+  const post = jest.spyOn(api, 'post')
+      .mockResolvedValue({message: 'Queued', key: 73});
 
-  update.updateState({
-    'musiq': {
-      'currentSong': {
-        'title': 'test title',
-        'externalUrl': 'testurl',
+  document.querySelector<HTMLElement>('#request-new-music')!.click();
+  await waitFor(() => expect(post).toHaveBeenCalled());
+  expect(post).toHaveBeenCalledWith(
+      urls['musiq']['request-music'],
+      expect.not.objectContaining({key: expect.anything()}));
+  expect(post.mock.calls[0][1]).toMatchObject({query: 'test'});
+});
+
+test('additional song info', async () => {
+  buttons.onReady();
+  await update.updateState({
+    ...makeState([]),
+    musiq: {
+      ...makeState([]).musiq,
+      currentSong: {
+        id: 1,
+        queueKey: 1,
+        title: 'test title',
+        artist: '',
+        externalUrl: 'testurl',
+        internalUrl: null,
+        streamUrl: null,
+        durationFormatted: '3:00',
+        duration: 180,
+        votes: 0,
+        requestedBy: null,
+        upvotes: [],
+        downvotes: [],
       },
     },
   });
 
-  $('#current-song-title').click();
+  document.querySelector<HTMLElement>('#current-song-title')!.click();
 
-  setTimeout(() => {
-    expect($('#title-modal')[0]).toBeVisible();
-    expect($('#title-modal')[0]).toHaveTextContent('test title');
-    done();
-  }, 50);
+  const modal = document.querySelector('#title-modal');
+  await waitFor(() => expect(modal).toHaveClass('show'));
+  expect(modal).toHaveTextContent('test title');
 });
-
-test('queue updates', () => {
-  function getState(songKeys) {
-    return {
-      'musiq': {
-        'currentSong': {},
-        'songQueue': [
-          {'id': songKeys[0]},
-          {'id': songKeys[1]},
-          {'id': songKeys[2]},
-          {'id': songKeys[3]},
-        ],
-      },
-    };
-  }
-  function getSongKeys() {
-    return Array.from($('.queue-info-time')
-        .map((i, e) => buttons.keyOfElement($(e))));
-  }
-
-  let songKeys = [1, 2, 3, 4];
-  update.updateState(getState(songKeys));
-  expect(getSongKeys()).toEqual(songKeys);
-
-  songKeys = [2, 3, 1, 4];
-  update.updateState(getState(songKeys));
-  expect(getSongKeys()).toEqual(songKeys);
-
-  songKeys = [2, 1, 3, 4];
-  update.updateState(getState(songKeys));
-  expect(getSongKeys()).toEqual(songKeys);
-});
-

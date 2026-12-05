@@ -1,16 +1,18 @@
 {
 	"compilerOptions": {
+		"rootDir": "./ts",
 		"outDir": "./js",
 		"target": "es6",
-		"moduleResolution": "node",
-		"allowSyntheticDefaultImports": true,
+		"module": "esnext",
+		"moduleResolution": "bundler",
 		"lib": [
 			"dom",
-			"es7"
+			"es2021"
 		],
 		"paths": {
 			"@src/*": ["./ts/*"]
-		}
+		},
+		"types": ["jest", "node"]
 	},
 	"include": ["./ts/**/*"]
 }

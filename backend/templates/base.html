@@ -27,9 +27,6 @@
             const COLOR_INDICATION = {% if color_indication %}true{% else %}false{% endif %};
 			const ADMIN = {% if is_admin %}true{% else %}false{% endif %};
 			const CONTROLS_ENABLED = {% if controls_enabled %}true{% else %}false{% endif %};
-            // Popper is only used for dropdowns and tooltips, neither of which is used
-            // https://getbootstrap.com/docs/5.0/getting-started/introduction/
-			const Popper = function(){}
 			{% block js %}
 			{% endblock %}
 		</script>
@@ -39,20 +36,24 @@
 		<link id="favicon" rel="shortcut icon" href="{% static "raveberry.svg" %}"/>
 	</head>
 	<body>
-		<div id="disconnected-banner" class="information-banner">
+		<div id="disconnected-banner" class="information-banner collapse">
 			<i class="fas fa-exclamation-circle"></i>
 			disconnected, trying to reconnect...
 		</div>
-		<div id="reconnected-banner" class="information-banner">
+		<div id="reconnected-banner" class="information-banner collapse">
 			<i class="fas fa-check-circle"></i>
 			reconnected!
 		</div>
-		<div id="update-banner" class="information-banner">
+		<div id="update-banner" class="information-banner collapse">
 			<i class="fas fa-info-circle"></i>
 			New update available! <br/>
 			<div id="update-banner-buttons">
 				<span id="goto-update">show me</span> <span id="remind-updates">remind me later</span> <span id="ignore-updates">don't ask again</span>
 			</div>
+		</div>
+		<div id="fraud-banner" class="information-banner collapse">
+			<i class="fas fa-info-circle"></i>
+			Possible fraud detected! Consider enabling fraud prevention in <a href="{% url 'settings' %}">settings</a> <br/>
 		</div>
 		{% if demo %}
 		<div id="demo-banner" class="information-banner" style="display: block;">
@@ -71,7 +72,7 @@
 				<div id="hashtag-text-container" class="autoscrolling-container"><span id="hashtag-text">{{ hashtag }}</span></div>
 				<i id="hashtag-plus" class="fas fa-plus-circle"></i>
 			</div>
-			<button class="navbar-toggler" type="button" data-toggle="collapse" data-target="#menu-container">
+			<button class="navbar-toggler collapsed" type="button" data-bs-toggle="collapse" data-bs-target="#menu-container">
 				<i class="fas fa-bars"></i>
 			</button>
 		</nav>
@@ -107,29 +108,14 @@
 							<span>Votes</span>
 						</div>
 						{% endif %}
-					</div>
-				</div>
-				<div class="menu-row"{%if not controls_enabled%} style='display: none;'{%endif%}>
-					<div class="with-description">
-						<a href="{% url 'settings' %}"{%if not is_admin%} style='visibility: hidden;'{%endif%}>
-							<i class="fas fa-sliders-h"></i>
-						</a>
-						<span>Settings</span>
-					</div>
-					<div class="with-description">
-						<div id="lights-controls">
-							<i class="fas fa-lightbulb icon-disabled" id="lights-indicator"></i>
-							<a href="{% url 'lights' %}">
-								<i class="fas fa-cog"></i>
+						{% if is_admin %}
+						<div class="with-description">
+							<a href="{% url 'settings' %}">
+								<i class="fas fa-sliders-h"></i>
 							</a>
+							<span>Settings</span>
 						</div>
-						<span>Lights</span>
-					</div>
-					<div class="with-description">
-						<a href="{% url 'network-info' %}">
-							<i class="fas fa-qrcode"></i>
-						</a>
-						<span>Quick Access</span>
+						{% endif %}
 					</div>
 				</div>
 				<div class="menu-row">
@@ -152,7 +138,6 @@
 							{%if local_enabled%}<i id="local" class="fas fa-hdd icon-disabled"></i>{%endif%}
 							{%if youtube_enabled%}<i id="youtube" class="fab fa-youtube icon-disabled"></i>{%endif%}
 							{%if spotify_enabled%}<i id="spotify" class="fab fa-spotify icon-disabled"></i>{%endif%}
-							{%if soundcloud_enabled%}<i id="soundcloud" class="fab fa-soundcloud icon-disabled"></i>{%endif%}
 							{%if jamendo_enabled%}<i id="jamendo" class="fab fa-jamendo icon-disabled"></i>{%endif%}
 						</div>
 						<span>Preferred</span>
@@ -169,7 +154,7 @@
 			{% endblock %}
 		</div>
 
-		<div id="feedback-modal" class="modal fade" role="dialog">
+		<div id="feedback-modal" class="modal fade" tabindex="-1" role="dialog">
 			<div class="modal-dialog modal-dialog-centered">
 				<div class="modal-content">
 					<div id="feedback-title">Send Feedback to the Developer</div>
@@ -192,25 +177,19 @@
 						<span>You can also reach out via:</span>
 						<div id="feedback-links">
 							<div class="with-description">
-								<a id="web-link" target="_blank" rel="noopener" href="https://github.com/raveberry/raveberry/issues" class="unlink">
+								<a target="_blank" rel="noopener" href="https://github.com/raveberry/raveberry/issues" class="unlink">
 									<i class="fab fa-github" id="github"></i>
 								</a>
 								<span>Github</span>
 							</div>
 							<div class="with-description">
-								<a id="web-link" target="_blank" rel="noopener" href="https://discord.gg/dy7Jxvjj9H" class="unlink">
+								<a target="_blank" rel="noopener" href="https://discord.gg/dy7Jxvjj9H" class="unlink">
 									<i class="fab fa-discord" id="discord"></i>
 								</a>
 								<span>Discord</span>
 							</div>
 							<div class="with-description">
-								<a id="web-link" target="_blank" rel="noopener" href="https://www.reddit.com/r/raveberry" class="unlink">
-									<i class="fab fa-reddit" id="reddit"></i>
-								</a>
-								<span>Reddit</span>
-							</div>
-							<div class="with-description">
-								<a id="web-link" target="_blank" rel="noopener" href="mailto:raveberry@jhacker.de" class="unlink">
+								<a target="_blank" rel="noopener" href="mailto:raveberry@jhacker.de" class="unlink">
 									<i class="fas fa-envelope"></i>
 								</a>
 								<span>Mail</span>
@@ -239,7 +218,7 @@
 					<i class="fas fa-exclamation-triangle"></i>
 					<span class="toast-content"></span>
 				</div>
-				<div id="vote-timeout">
+				<div class="progress" id="vote-timeout">
 					<div id="vote-timeout-bar" class="progress-bar">
 					</div>
 				</div>

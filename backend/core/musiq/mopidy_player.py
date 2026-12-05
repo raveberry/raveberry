@@ -1,9 +1,8 @@
 """This module interfaces with mopidy."""
 
 import logging
-import urllib.parse
 from contextlib import contextmanager
-from typing import Iterator, Optional
+from collections.abc import Iterator
 from threading import Event
 
 import requests
@@ -14,7 +13,6 @@ from mopidyapi.exceptions import MopidyError
 
 from core import redis
 from core.musiq.playback import PlaybackError
-from core.settings import storage
 from core.musiq import player
 
 # this lock is released when restarting mopidy (which happens in another Thread)
@@ -36,14 +34,23 @@ def mopidy_command(important: bool = False) -> Iterator[bool]:
             # mopidy command
     :param important: If True, wait until the lock is released.
     If not, return 'False' after a timeout."""
-    timeout: Optional[int] = 3
+    timeout: int | None = 3
     if important:
         timeout = None
     if mopidy_lock.acquire(blocking_timeout=timeout):
-        yield True
-        mopidy_lock.release()
+        try:
+            yield True
+        except (
+            requests.exceptions.ConnectionError,
+            MopidyError,
+        ) as e:
+            logging.warning("mopidy command could not be executed")
+            logging.warning(e)
+            player.set_playback_error(True)
+        finally:
+            mopidy_lock.release()
     else:
-        logging.warning("mopidy command could not be executed")
+        logging.warning("mopidy lock could not be acquired")
         player.set_playback_error(True)
         yield False
 
@@ -64,7 +71,17 @@ class MopidyPlayer(player.Player):
         def _on_playback_started(_event) -> None:
             self.playback_started.set()
 
-    def start_song(self, song, catch_up: float):
+    def reconnect(self) -> bool:
+        try:
+            PLAYER.playback.get_state()
+            return True
+        except (
+            requests.exceptions.ConnectionError,
+            MopidyError,
+        ):
+            return False
+
+    def start_song(self, song, catch_up: float | None):
         with mopidy_command(important=True):
             # after a restart consume may be set to False again, so make sure it is on
             PLAYER.tracklist.clear()
@@ -99,43 +116,18 @@ class MopidyPlayer(player.Player):
                 PLAYER.playback.get_time_position()
                 PLAYER.playback.seek(catch_up)
                 PLAYER.playback.get_time_position()
-                if redis.get("paused"):
-                    PLAYER.playback.pause()
                 PLAYER.mixer.set_volume(volume)
 
-    def should_stop_waiting(self, previous_error: bool) -> bool:
-        error = False
+    def has_error(self) -> bool:
         with mopidy_command() as allowed:
             if allowed:
                 try:
-                    # if there was an error previously, then a stopped state means
-                    # that mopidy is back up. stop waiting and continue the main loop
-                    if PLAYER.playback.get_state() == "stopped" and previous_error:
-                        return True
-                    # previously we also used this to check for the song end,
-                    # but this is now done via the start point and duration of a song
+                    # call get_state to check whether we still have a connection to mopidy
+                    PLAYER.playback.get_state()
                 except (requests.exceptions.ConnectionError, MopidyError):
                     # error during state get, skip until reconnected
-                    error = True
-        if error:
-            # raise outside of the with block to free resources
-            raise PlaybackError
+                    return True
         return False
-
-    def play_alarm(self, interrupt: bool, alarm_path: str) -> None:
-        self.playback_started.clear()
-        with mopidy_command(important=True):
-            # interrupt the current song if its playing
-            if interrupt:
-                PLAYER.tracklist.clear()
-
-            PLAYER.tracklist.add(uris=["file://" + urllib.parse.quote(alarm_path)])
-            PLAYER.playback.play()
-        self.playback_started.wait(timeout=1)
-
-    def play_backup_stream(self):
-        PLAYER.tracklist.add(uris=[storage.get("backup_stream")])
-        PLAYER.playback.play()
 
 
 def restart() -> None:

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 from contextlib import closing
-from typing import List, Optional
 from urllib.parse import urlparse
 
 import requests
@@ -26,8 +25,7 @@ class JamendoClient:
         )
         self.client_id = client_id
 
-    def get(self, url: str, params: dict = None) -> dict:
-        """Perform the specified API request."""
+    def get(self, url: str, params: dict | None = None) -> dict:
         url = f"https://api.jamendo.com/v3.0/{url}"
         if not params:
             params = {}
@@ -62,13 +60,10 @@ class Jamendo:
 
     @property
     def web_client(self) -> JamendoClient:
-        """Returns the web client if it was already created.
-        If not, it is created using the client-id from mopidy-jamendo."""
+        """Returns the web client, creting it if necessary."""
         return Jamendo._get_web_client()
 
-    def get_search_suggestions(self, query: str) -> List[str]:
-        """Returns a list of suggested items for the given query."""
-
+    def get_search_suggestions(self, query: str) -> list[str]:
         if len(query.strip()) <= 1:
             # query length needs to be at least two characters
             return []
@@ -91,7 +86,7 @@ class Jamendo:
 
 
 class JamendoSongProvider(SongProvider, Jamendo):
-    """This class handles songs from Soundcloud."""
+    """This class handles songs from Jamendo."""
 
     @staticmethod
     def get_id_from_external_url(url: str) -> str:
@@ -103,10 +98,9 @@ class JamendoSongProvider(SongProvider, Jamendo):
 
     @staticmethod
     def get_id_from_internal_url(url: str) -> str:
-        """Returns the internal id based on the given url."""
         return url.split(":")[-1]
 
-    def __init__(self, query: Optional[str], key: Optional[int]) -> None:
+    def __init__(self, query: str | None, key: int | None) -> None:
         self.type = "jamendo"
         super().__init__(query, key)
 
@@ -121,7 +115,6 @@ class JamendoSongProvider(SongProvider, Jamendo):
         return self.check_not_too_large(size)
 
     def gather_metadata(self) -> bool:
-        """Fetches metadata for this song's uri from Jamendo."""
         if not self.id:
             results = self.web_client.get("tracks", {"search": self.query})["results"]
 
@@ -144,13 +137,13 @@ class JamendoSongProvider(SongProvider, Jamendo):
         self.metadata["artist"] = result["artist_name"]
         self.metadata["title"] = result["name"]
         self.metadata["duration"] = result["duration"]
-        self.metadata["internal_url"] = self.get_internal_url()
+        self.metadata["internal_url"] = self._get_internal_url()
         self.metadata["external_url"] = result["shareurl"]
         self.metadata["stream_url"] = result["audio"]
         self.metadata["cached"] = False
         return True
 
-    def get_internal_url(self) -> str:
+    def _get_internal_url(self) -> str:
         if not self.id:
             raise ValueError()
         return f"jamendo:track:{self.id}"
@@ -191,7 +184,7 @@ class JamendoPlaylistProvider(PlaylistProvider, Jamendo):
     """This class handles Jamendo Playlists."""
 
     @staticmethod
-    def get_id_from_external_url(url: str) -> Optional[str]:
+    def get_id_from_external_url(url: str) -> str | None:
         if not url.startswith("https://www.jamendo.com/"):
             return None
         return [
@@ -200,11 +193,11 @@ class JamendoPlaylistProvider(PlaylistProvider, Jamendo):
             if component.isdigit()
         ][0]
 
-    def __init__(self, query: Optional[str], key: Optional[int]) -> None:
+    def __init__(self, query: str | None, key: int | None) -> None:
         self.type = "jamendo"
         super().__init__(query, key)
 
-    def search_id(self) -> Optional[str]:
+    def search_id(self) -> str | None:
         results = self.web_client.get(
             "playlists", params={"namesearch": self.query, "limit": 1}
         )

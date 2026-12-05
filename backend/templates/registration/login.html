@@ -2,10 +2,22 @@
 
 {% block content %}
 <ul class="list-group" id>
+	{% if user.is_authenticated %}
+	<li class="list-group-item list-header">
+		<span>Logged in as</span>
+		<span>{{ user.get_username }}</span>
+	</li>
+	<form method="post" action="{% url 'logout' %}">
+		{% csrf_token %}
+		<li class="list-group-item list-item centered">
+			<button class="btn" type="submit">Log out</button>
+		</li>
+	</form>
+	{% else %}
 	<form method="post">
 		{% csrf_token %}
 		<li class="list-group-item list-header">
-			Login
+			Not logged in
 		</li>
 		{% for field in form %}
 		<li class="list-group-item list-item">
@@ -19,9 +31,10 @@
 			</li>
 		{% endfor %}
 		<li class="list-group-item list-item centered">
-			<button class="btn" type="submit">Login</button>
+			<button class="btn" type="submit">Log in</button>
 		</li>
 	</form>
+	{% endif %}
 </ul>
 
 {% endblock %}
