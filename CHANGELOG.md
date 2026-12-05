@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.12.1 - 2026-12-05
+- Remove dependency on custom mopidyapi package
+
 ## 0.12.0 - 2026-12-05
 
 - Streamlined project for Pi-less use to improve maintainability
