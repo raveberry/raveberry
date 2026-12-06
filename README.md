@@ -39,6 +39,8 @@ docker compose up -d
 
 Raveberry will be accessible at port 80. Make sure to change the default password for the `admin` user by editing the `.env` file.
 
+To use a different host port, change the left side of the `ports` mapping in `docker-compose.yml`, for example `"8080:80"`, and run `docker compose up -d` again. Nginx still listens on port 80 inside the container; only the host-side port changes. Then visit http://localhost:8080/.
+
 If prebuilt images aren’t available, build them from source as described in [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 To keep your database data when the containers are recreated, configure a persistent volume for the database. Uncomment the relevant line in the db service in docker-compose.yml.
